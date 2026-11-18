@@ -80,7 +80,7 @@ void OpdsClient::resetAuthState() {
 
 HttpAuth OpdsClient::currentAuth() const {
   HttpAuth a;
-  if (basicAuthLatched) {
+  if (basicAuthLatched || (bearerToken.empty() && !username.empty())) {
     a.username = username;
     a.password = password;
   }
@@ -138,8 +138,8 @@ OpdsClient::FetchStatus OpdsClient::fetchFeed(const std::string& url, OpdsFeedPa
       }
       return credentialsMissingFlag ? FetchStatus::CredentialsMissing : FetchStatus::AuthFailed;
     }
-    if (parser.error()) return FetchStatus::ParseFailed;
     if (!res.ok) return FetchStatus::FetchFailed;
+    if (parser.error()) return FetchStatus::ParseFailed;
     return FetchStatus::Ok;
   }
 }

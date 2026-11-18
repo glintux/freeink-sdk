@@ -26,7 +26,7 @@ size_t OpenSearchDescParser::write(const uint8_t* data, const size_t length) {
   if (errorOccured) return length;
   if (XML_Parse(parser, reinterpret_cast<const char*>(data), static_cast<int>(length), 0) == XML_STATUS_ERROR) {
     errorOccured = true;
-    LOG_DBG("OPDS", "OpenSearch parse error: %s", XML_ErrorString(XML_GetErrorCode(parser)));
+    LOG_ERR("OPDS", "OpenSearch parse error: %s", XML_ErrorString(XML_GetErrorCode(parser)));
     destroyXmlParser(parser);
   }
   return length;
@@ -36,7 +36,7 @@ void OpenSearchDescParser::flush() {
   if (errorOccured || !parser) return;
   if (XML_Parse(parser, nullptr, 0, XML_TRUE) != XML_STATUS_OK) {
     errorOccured = true;
-    LOG_DBG("OPDS", "OpenSearch finalization error: %s", XML_ErrorString(XML_GetErrorCode(parser)));
+    LOG_ERR("OPDS", "OpenSearch finalization error: %s", XML_ErrorString(XML_GetErrorCode(parser)));
     destroyXmlParser(parser);
   }
 }

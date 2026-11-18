@@ -56,7 +56,7 @@ size_t Opds2Parser::write(const uint8_t* data, const size_t length) {
   parser.feed(reinterpret_cast<const char*>(data), length);
   if (parser.hasError()) {
     errorOccured = true;
-    LOG_DBG("OPDS2", "JSON parse error");
+    LOG_ERR("OPDS2", "JSON parse error");
   }
   return length;
 }
@@ -66,7 +66,7 @@ void Opds2Parser::flush() {
   // truncated feed, not a shorter one — reject it rather than presenting the
   // partial catalog as complete.
   if (!sawRoot || depth != 0) {
-    LOG_DBG("OPDS2", "Incomplete JSON document");
+    LOG_ERR("OPDS2", "Incomplete JSON document");
     errorOccured = true;
     return;
   }

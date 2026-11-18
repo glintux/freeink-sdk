@@ -8,6 +8,10 @@
 #include <cstdlib>
 #include <cstring>
 
+#if __has_include(<esp_heap_caps.h>)
+#include <esp_heap_caps.h>
+#endif
+
 using namespace OpdsLimits;
 
 namespace {
@@ -15,9 +19,37 @@ constexpr size_t STRING_HEADROOM_BYTES = 4096;  // left for the entries' own str
 constexpr size_t MIN_ENTRY_CAPACITY = 8;
 
 size_t affordableEntries(const size_t cap) {
+#if defined(ESP32) && __has_include(<esp_heap_caps.h>)
+  if (psramFound()) {
+    const size_t block = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    return std::min(cap, block > STRING_HEADROOM_BYTES ? (block - STRING_HEADROOM_BYTES) / sizeof(OpdsEntry) : 0);
+  }
+#endif
   const size_t block = ESP.getMaxAllocHeap();
   return std::min(cap, block > STRING_HEADROOM_BYTES ? (block - STRING_HEADROOM_BYTES) / sizeof(OpdsEntry) : 0);
 }
+
+#if defined(ESP32) && __has_include(<esp_heap_caps.h>)
+void* opdsExpatMalloc(size_t size) {
+  return heap_caps_malloc_prefer(size, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
+                                 MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+
+void* opdsExpatRealloc(void* ptr, size_t size) {
+  return heap_caps_realloc_prefer(ptr, size, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
+                                   MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+
+void opdsExpatFree(void* ptr) {
+  heap_caps_free(ptr);
+}
+
+const XML_Memory_Handling_Suite kOpdsExpatMem = {
+    opdsExpatMalloc,
+    opdsExpatRealloc,
+    opdsExpatFree,
+};
+#endif
 }  // namespace
 
 size_t OpdsLimits::reserveFeedEntries(std::vector<OpdsEntry>& entries) {
@@ -34,6 +66,19 @@ void OpdsLimits::reserveFacetEntries(std::vector<OpdsEntry>& facets) {
   facets.reserve(affordableEntries(MAX_FACET_ENTRIES));
 }
 
+void XMLCALL OpdsParser::defaultHandlerExpand(void* userData, const XML_Char* s, const int len) {
+  if (!s || len <= 0) return;
+  // If it's an entity reference like &nbsp; or &mdash;
+  if (len >= 3 && s[0] == '&' && s[len - 1] == ';') {
+    if (len == 6 && memcmp(s, "&nbsp;", 6) == 0) {
+      const char space = ' ';
+      characterData(userData, &space, 1);
+      return;
+    }
+    characterData(userData, s, len);
+  }
+}
+
 OpdsParser::OpdsParser() {
   // Before expat: it allocates nothing large and fails without aborting.
   entryLimit = reserveFeedEntries(entries);
@@ -41,12 +86,21 @@ OpdsParser::OpdsParser() {
     errorOccured = true;
     return;
   }
+#if defined(ESP32) && __has_include(<esp_heap_caps.h>)
+  if (psramFound()) {
+    parser = XML_ParserCreate_MM(nullptr, &kOpdsExpatMem, nullptr);
+  } else {
+    parser = XML_ParserCreate(nullptr);
+  }
+#else
   parser = XML_ParserCreate(nullptr);
+#endif
   if (!parser) {
     errorOccured = true;
-    LOG_DBG("OPDS", "Couldn't allocate memory for parser");
+    LOG_ERR("OPDS", "Couldn't allocate memory for parser");
     return;
   }
+  XML_SetDefaultHandlerExpand(parser, defaultHandlerExpand);
   XML_SetUserData(parser, this);
   XML_SetElementHandler(parser, startElement, endElement);
   XML_SetCharacterDataHandler(parser, characterData);
@@ -68,7 +122,7 @@ size_t OpdsParser::write(const uint8_t* xmlData, const size_t length) {
     void* const buf = XML_GetBuffer(parser, toRead);
     if (!buf) {
       errorOccured = true;
-      LOG_DBG("OPDS", "Couldn't allocate memory for buffer");
+      LOG_ERR("OPDS", "Couldn't allocate memory for buffer (%zu bytes)", toRead);
       destroyXmlParser(parser);
       return length;
     }
@@ -77,8 +131,8 @@ size_t OpdsParser::write(const uint8_t* xmlData, const size_t length) {
 
     if (XML_ParseBuffer(parser, static_cast<int>(toRead), 0) == XML_STATUS_ERROR) {
       errorOccured = true;
-      LOG_DBG("OPDS", "Parse error at line %lu: %s", XML_GetCurrentLineNumber(parser),
-              XML_ErrorString(XML_GetErrorCode(parser)));
+      LOG_ERR("OPDS", "Parse error at line %lu, col %lu: %s", XML_GetCurrentLineNumber(parser),
+              XML_GetCurrentColumnNumber(parser), XML_ErrorString(XML_GetErrorCode(parser)));
       destroyXmlParser(parser);
       return length;
     }
@@ -92,6 +146,7 @@ void OpdsParser::flush() {
   if (errorOccured || !parser) return;
   if (XML_Parse(parser, nullptr, 0, XML_TRUE) != XML_STATUS_OK) {
     errorOccured = true;
+    LOG_ERR("OPDS", "Finalization parse error: %s", XML_ErrorString(XML_GetErrorCode(parser)));
     destroyXmlParser(parser);
   }
 }
