@@ -66,6 +66,17 @@ class FreeInkDisplay {
   // M5 PaperColor: interrupted-refresh cutoff (ms). The cut freezes the gate
   void setFastRefreshCutoffMs(uint16_t ms);
   uint16_t fastRefreshCutoffMs() const;
+  // Game-mode Fast refresh tuning (see PanelDriver::setFastRefreshTuning; 0,0 = stock).
+  void setFastRefreshTuning(uint8_t tsset, uint8_t pll);
+  // Game-mode Fast refresh DU LUT scaling (see PanelDriver::setFastRefreshDuScale; 0 = stock).
+  void setFastRefreshDuScale(uint8_t percent);
+  // Game-mode Fast refresh differential windowing & unchanged-frame skip.
+  void setFastRefreshDiffWindow(bool on);
+  // Override the display SPI clock for active gameplay (0 = restore driver default).
+  void setDisplaySpiHz(uint32_t hz);
+  // Last completed refresh's phases in microseconds: copy, newPlane, setup,
+  // waveform, oldPlane, planeBytes, refreshes, skipped.
+  bool lastRefreshTimings(uint32_t out[8]) const;
 
   // Hold the periodic anti-ghost full refresh through a live interaction (slider
   // drag): while held, fast refreshes are never promoted to a full. Clear it and

@@ -44,8 +44,12 @@ class Uc8279cA4Driver : public PanelDriver {
     _idleHook = hook;
     _idleHookCtx = ctx;
   }
+  void setFastRefreshDuScale(uint8_t percent) override { _duScalePct = percent; }
+  void setFastRefreshDiffWindow(bool on) override { _diffWindow = on; }
 
  private:
+  uint8_t _duScalePct = 0;
+  bool _diffWindow = false;
   void hardwareReset(EpdBus& bus);
   enum class Session : uint8_t { Bw, Gray3, FourGray };
   void initController(EpdBus& bus, Session session);

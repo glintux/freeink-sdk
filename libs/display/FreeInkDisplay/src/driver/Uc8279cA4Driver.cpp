@@ -131,7 +131,24 @@ void Uc8279cA4Driver::loadFastLut(EpdBus& bus) {
   const uint8_t* const lut[] = {A4_UC8279C_FAST_LUT_20, A4_UC8279C_FAST_LUT_21, A4_UC8279C_FAST_LUT_22,
                                 A4_UC8279C_FAST_LUT_23, A4_UC8279C_FAST_LUT_24};
   for (uint8_t i = 0; i < 5; ++i) {
-    bus.cmdData(static_cast<uint8_t>(CMD_LUT_VCOM + i), lut[i], A4_UC8279C_LUT_LENGTH);
+    if (_duScalePct != 0) {
+      uint8_t record[A4_UC8279C_LUT_LENGTH];
+      memcpy(record, lut[i], sizeof(record));
+      for (uint8_t g = 0; g + 7 <= sizeof(record); g += 7) {
+        for (uint8_t k = 1; k <= 4; ++k) {
+          const uint8_t b = record[g + k];
+          const uint8_t frames = b & 0x3f;
+          if (frames <= 1) continue;
+          int scaled = (static_cast<int>(frames) * _duScalePct + 50) / 100;
+          if (scaled < 1) scaled = 1;
+          if (scaled > 0x3f) scaled = 0x3f;
+          record[g + k] = static_cast<uint8_t>((b & 0xc0) | scaled);
+        }
+      }
+      bus.cmdData(static_cast<uint8_t>(CMD_LUT_VCOM + i), record, sizeof(record));
+    } else {
+      bus.cmdData(static_cast<uint8_t>(CMD_LUT_VCOM + i), lut[i], A4_UC8279C_LUT_LENGTH);
+    }
   }
 }
 
@@ -237,6 +254,11 @@ void Uc8279cA4Driver::displayBw(EpdBus& bus, const uint8_t* fb, const RefreshMod
   }
   ensurePowerOn(bus);
   const bool fast = mode == RefreshMode::Fast && !_firstRefreshPending;
+  if (fast && _diffWindow && !_redriveAfterGray && _grayBase != nullptr && fb != nullptr) {
+    if (memcmp(fb, _grayBase, static_cast<size_t>(_widthBytes) * _height) == 0) {
+      return;
+    }
+  }
   const uint8_t interval = fast ? 0xd7 : 0x97;
   bus.cmdData(CMD_VCOM_DATA_INTERVAL, &interval, 1);
   if (fast) {

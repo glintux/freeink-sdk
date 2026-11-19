@@ -15,7 +15,7 @@
 #include <SPI.h>  // hand the shared bus pins back after the Sticky panel probe
 #endif
 
-#if FREEINK_DEVICE_PICCO
+#if FREEINK_DEVICE_PICCO || defined(BOARD_HAS_PSRAM)
 #include <esp_heap_caps.h>
 #endif
 #include <cstring>
@@ -422,6 +422,12 @@ void Ssd1677Driver::begin(EpdBus& bus) {
     _piccoGrayPending = false;
   }
 #endif
+#if defined(BOARD_HAS_PSRAM)
+  if (!_diffBase) {
+    _diffBase = static_cast<uint8_t*>(heap_caps_malloc(_bufferSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  }
+#endif
+  _diffRefValid = false;
 }
 
 void Ssd1677Driver::initController(EpdBus& bus) {
@@ -597,7 +603,24 @@ void Ssd1677Driver::refresh(EpdBus& bus, RefreshMode mode, bool turnOff, bool as
                                                                : _cfg.fullLut;
   const bool boardLut = modeLut != nullptr && !_customLutActive;
   if (boardLut) {
-    setCustomLut(bus, true, modeLut);
+    if (mode == RefreshMode::Fast && _duScalePct != 0) {
+      unsigned char scaledLut[110];
+      for (uint16_t i = 0; i < 110; ++i) scaledLut[i] = pgm_read_byte(&modeLut[i]);
+      for (uint8_t g = 0; g < 10; ++g) {
+        for (uint8_t p = 0; p < 4; ++p) {
+          const uint8_t idx = static_cast<uint8_t>(50 + g * 5 + p);
+          const uint8_t frames = scaledLut[idx];
+          if (frames <= 1) continue;
+          int scaled = (static_cast<int>(frames) * _duScalePct + 50) / 100;
+          if (scaled < 1) scaled = 1;
+          if (scaled > 0xFF) scaled = 0xFF;
+          scaledLut[idx] = static_cast<uint8_t>(scaled);
+        }
+      }
+      setCustomLut(bus, true, scaledLut);
+    } else {
+      setCustomLut(bus, true, modeLut);
+    }
     if (mode == RefreshMode::Fast && _cfg.borderWaveformFast != 0) {
       bus.cmd(CMD_BORDER_WAVEFORM);
       bus.data(_cfg.borderWaveformFast);
@@ -778,20 +801,47 @@ void Ssd1677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
 // re-seeds the baseline itself (cleanupGrayscaleBuffers).
 bool Ssd1677Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode,
                                  bool turnOff) {
-  displayImpl(bus, fb, prev, mode, turnOff, /*async=*/true);
+  _phaseStartUs = micros();
+  _timings = {};
+  if (_diffWindow && _diffRefValid && mode == RefreshMode::Fast && !_needsInitialFull && !_needsGrayClear &&
+      !_inGrayscaleMode && fb != nullptr && _diffBase != nullptr) {
+    if (memcmp(fb, _diffBase, _bufferSize) == 0) {
+      _timings.copyUs = phaseUs();
+      ++_lastTimings.skipped;
+      return false;
+    }
+  }
+  const uint8_t* effPrev = prev;
+  if (_diffWindow && _diffRefValid && effPrev == nullptr && !_cfg.piccoWaveforms && _diffBase != nullptr) {
+    effPrev = _diffBase;
+  }
+  displayImpl(bus, fb, effPrev, mode, turnOff, /*async=*/true);
+  _timings.newPlaneUs = phaseUs();
+  _timings.planeBytes = _bufferSize;
+  if (_diffBase != nullptr && fb != nullptr) {
+    memcpy(_diffBase, fb, _bufferSize);
+    _diffRefValid = _diffWindow;
+  }
+  _timings.copyUs = phaseUs();
   return true;
 }
 
 void Ssd1677Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   bus.waitRefreshComplete("refresh");
-  if (_piccoOld && fb) memcpy(_piccoOld, fb, _bufferSize);
-  if (_pendingFrameSync && fb) {
+  _timings.waveformUs = phaseUs();
+  const uint8_t* finishedFrame = (_diffWindow && _diffRefValid && _diffBase != nullptr) ? _diffBase : fb;
+  if (_piccoOld && finishedFrame) memcpy(_piccoOld, finishedFrame, _bufferSize);
+  if (_pendingFrameSync && finishedFrame) {
     // The facade retains the displayed frame until finish (or supplies its
     // shadow). Never rewrite the differential baseline during the waveform.
     setRamArea(bus, 0, 0, _w, _h);
-    writeRam(bus, CMD_WRITE_RAM_BW, fb, _bufferSize);
-    writeRam(bus, CMD_WRITE_RAM_RED, fb, _bufferSize);
+    writeRam(bus, CMD_WRITE_RAM_BW, finishedFrame, _bufferSize);
+    writeRam(bus, CMD_WRITE_RAM_RED, finishedFrame, _bufferSize);
   }
+  _timings.oldPlaneUs = phaseUs();
+  _timings.refreshes = _lastTimings.refreshes + 1;
+  _timings.skipped = _lastTimings.skipped;
+  _lastTimings = _timings;
   _pendingFrameSync = false;
   if (_pendingPowerOff) {
     _pendingPowerOff = false;

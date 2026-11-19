@@ -279,6 +279,7 @@ void Uc8279X4Driver::initController(EpdBus& bus) {
   if (!BoardConfig::isX4Classic()) {
     bus.cmd(CMD_PLL);
     bus.data(_cfg.pll);
+    _pllWritten = _cfg.pll;
   }
 
   bus.cmd(CMD_GATE_SCAN);
@@ -291,6 +292,7 @@ void Uc8279X4Driver::initController(EpdBus& bus) {
 void Uc8279X4Driver::begin(EpdBus& bus) {
   _textAa.allocate(BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic(), _wb,
                    _h);
+  _diffRefValid = false;
   _directGrayOnPanel = false;
   _grayImagePass = false;
   _absoluteInput = false;
@@ -409,10 +411,45 @@ bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
   // pure B/W paints — it's just a memcpy that the next AA page consumes.
   _grayBaseValid = false;
   _absoluteGrayPlanes = false;
+  _phaseStartUs = micros();
+  _timings = {};
+  if (_diffWindow && _diffRefValid && !_winActive && mode == RefreshMode::Fast && !_needFullClear && _oldPlaneValid &&
+      !paintDestination && !_redriveAfterGray && fb != nullptr && !FREEINK_UC8279X4_ROWREV &&
+      !FREEINK_UC8279X4_XMIRROR) {
+    if (!findChangedWindow(fb)) {
+      _grayBaseValid = true;
+      _timings.copyUs = phaseUs();
+      ++_lastTimings.skipped;
+      _pendingRefresh = false;
+      return false;
+    }
+    const uint16_t bytes = _winByte1 - _winByte0 + 1;
+    for (uint16_t r = _winRow0; r <= _winRow1; ++r) {
+      const uint32_t at = static_cast<uint32_t>(r) * _wb + _winByte0;
+      memcpy(_grayBase + at, fb + at, bytes);
+    }
+    _grayBaseValid = true;
+    _timings.copyUs = phaseUs();
+    _windowActive = true;
+    bus.cmd(CMD_PARTIAL_IN);
+    sendPartialWindow(bus);
+    streamWindow(bus, CMD_DTM2, fb);
+    bus.cmd(CMD_PARTIAL_OUT);
+    _timings.newPlaneUs = phaseUs();
+    _timings.planeBytes = static_cast<uint32_t>(_winRow1 - _winRow0 + 1) * bytes;
+    startBwRefresh(bus, true);
+    _timings.setupUs = phaseUs();
+    _pendingPartial = true;
+    _pendingTurnOff = turnOff;
+    _pendingRefresh = true;
+    return true;
+  }
+  _timings.planeBytes = static_cast<uint32_t>(_tresH) * _wb;
   if (_grayBase != nullptr && fb != nullptr) {
     memcpy(_grayBase, fb, _bufferSize);
     _grayBaseValid = true;
   }
+  _timings.copyUs = phaseUs();
   // Same differential model as the UC8179 sibling: only an EXPLICIT Fast request
   // uses the PTIN/PTOUT DU partial (OLD plane = previous displayed frame). Full
   // AND Half both run the clearing OTP GC waveform — but they seed the OLD plane
@@ -455,7 +492,9 @@ bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
   // post-AA gray residue for this frame.
   _redriveAfterGray = false;
 
+  _timings.newPlaneUs = phaseUs();
   startBwRefresh(bus, fast);
+  _timings.setupUs = phaseUs();
   _pendingPartial = fast;
   _pendingTurnOff = turnOff;
   _pendingRefresh = true;
@@ -473,7 +512,15 @@ void Uc8279X4Driver::startBwRefresh(EpdBus& bus, bool fast) {
   bus.cmd(CMD_CCSET);
   bus.data(_cfg.ccset);  // 0x02
   bus.cmd(CMD_TSSET);
-  bus.data(fast ? _cfg.tssetFast : _cfg.tsset);  // DU 0x5A / GC 0x1E
+  bus.data(fast ? (_tuneTsset ? _tuneTsset : _cfg.tssetFast) : _cfg.tsset);  // DU 0x5A / GC 0x1E
+  if (!BoardConfig::isX4Classic()) {
+    const uint8_t pll = (fast && _tunePll) ? _tunePll : _cfg.pll;
+    if (pll != _pllWritten) {
+      bus.cmd(CMD_PLL);
+      bus.data(pll);
+      _pllWritten = pll;
+    }
+  }
   if (fast) {
     bus.cmd(CMD_PFS);
     bus.data(_cfg.pfs);  // 0x03 <- 0x20
@@ -481,34 +528,19 @@ void Uc8279X4Driver::startBwRefresh(EpdBus& bus, bool fast) {
     bus.data(_cfg.gateScan);  // 0xE1 <- 0x02
   }
 
+  const bool externalDu = fast && _duScalePct != 0;
+  if (externalDu) {
+    loadScaledDuLut(bus, _duScalePct);
+  }
+
   powerOnIfNeeded(bus, " 8279x4_PON");
 
   if (fast) {
-    // Stock NEVER issues PTIN without a PTL (0x90) window — with PTL unset the
-    // DU scans but develops nothing (first field unit: 443 ms DRF, no image).
-    // Gate coords carry the 120-gate visible offset, so framebuffer row y is
-    // panel gate line (gateOffset + y). Whole panel unless displayWindow() set
-    // a region for this refresh.
-    const uint16_t xStart = _winActive ? static_cast<uint16_t>(_winX) : 0;
-    const uint16_t xEnd = _winActive ? static_cast<uint16_t>(_winX + _winW - 1) : static_cast<uint16_t>(_w - 1);
-    const uint16_t yTop = _winActive ? _winY : 0;
-    const uint16_t yBot = _winActive ? static_cast<uint16_t>(_winY + _winH - 1) : static_cast<uint16_t>(_h - 1);
-    const uint16_t yStart = static_cast<uint16_t>(_cfg.gateOffset + yTop);
-    const uint16_t yEnd = static_cast<uint16_t>(_cfg.gateOffset + yBot);
     bus.cmd(CMD_PARTIAL_IN);
-    bus.cmd(CMD_PARTIAL_WINDOW);
-    bus.data(static_cast<uint8_t>(xStart >> 8));
-    bus.data(static_cast<uint8_t>(xStart & 0xF8));  // x start, byte-aligned
-    bus.data(static_cast<uint8_t>(xEnd >> 8));
-    bus.data(static_cast<uint8_t>(xEnd | 0x07));
-    bus.data(static_cast<uint8_t>(yStart >> 8));
-    bus.data(static_cast<uint8_t>(yStart & 0xFF));
-    bus.data(static_cast<uint8_t>(yEnd >> 8));
-    bus.data(static_cast<uint8_t>(yEnd & 0xFF));
-    bus.data(0x01);
+    sendPartialWindow(bus);
   }
   bus.cmd(CMD_PANEL_SETTING);
-  bus.data(static_cast<uint8_t>(_cfg.psr0 & 0xDF));  // REG cleared -> OTP (0x13)
+  bus.data(externalDu ? _cfg.psr0 : static_cast<uint8_t>(_cfg.psr0 & 0xDF));
   bus.data(_cfg.psr1);
   bus.cmd(CMD_DISPLAY_REFRESH);
   // Confirm the waveform started (BUSY dropped) before returning, so
@@ -518,6 +550,103 @@ void Uc8279X4Driver::startBwRefresh(EpdBus& bus, bool fast) {
     const unsigned long t0 = millis();
     while (digitalRead(busyPin) == HIGH && millis() - t0 < 50) delay(1);
   }
+}
+
+void Uc8279X4Driver::loadScaledDuLut(EpdBus& bus, const uint8_t percent) {
+  constexpr size_t kTableLen = 42;
+  for (size_t t = 0; t < 5; ++t) {
+    uint8_t table[kTableLen];
+    memcpy(table, &kUc8279X3_BwDu[t][1], kTableLen);
+    for (size_t i = 0; i < kTableLen; ++i) {
+      const size_t pos = i % 7;
+      if (pos < 1 || pos > 4) continue;
+      const uint8_t frames = table[i] & 0x3F;
+      if (frames <= 1) continue;
+      int scaled = (frames * percent + 50) / 100;
+      if (scaled < 1) scaled = 1;
+      if (scaled > 0x3F) scaled = 0x3F;
+      table[i] = static_cast<uint8_t>((table[i] & 0xC0) | scaled);
+    }
+    bus.cmd(kUc8279X3_BwDu[t][0]);
+    bus.data(table, kTableLen);
+  }
+}
+
+void Uc8279X4Driver::sendPartialWindow(EpdBus& bus) {
+  uint16_t xStart = 0;
+  uint16_t xEnd = static_cast<uint16_t>(_w - 1);
+  uint16_t yStart = _cfg.gateOffset;
+  uint16_t yEnd = static_cast<uint16_t>(_cfg.gateOffset + _h - 1);
+  if (_windowActive) {
+    xStart = static_cast<uint16_t>(_winByte0 * 8);
+    xEnd = static_cast<uint16_t>(_winByte1 * 8 + 7);
+    yStart = static_cast<uint16_t>(_cfg.gateOffset + _winRow0);
+    yEnd = static_cast<uint16_t>(_cfg.gateOffset + _winRow1);
+  } else if (_winActive) {
+    xStart = _winX;
+    xEnd = static_cast<uint16_t>(_winX + _winW - 1);
+    yStart = static_cast<uint16_t>(_cfg.gateOffset + _winY);
+    yEnd = static_cast<uint16_t>(_cfg.gateOffset + _winY + _winH - 1);
+  }
+  bus.cmd(CMD_PARTIAL_WINDOW);
+  bus.data(static_cast<uint8_t>(xStart >> 8));
+  bus.data(static_cast<uint8_t>(xStart & 0xF8));
+  bus.data(static_cast<uint8_t>(xEnd >> 8));
+  bus.data(static_cast<uint8_t>(xEnd | 0x07));
+  bus.data(static_cast<uint8_t>(yStart >> 8));
+  bus.data(static_cast<uint8_t>(yStart & 0xFF));
+  bus.data(static_cast<uint8_t>(yEnd >> 8));
+  bus.data(static_cast<uint8_t>(yEnd & 0xFF));
+  bus.data(0x01);
+}
+
+bool Uc8279X4Driver::findChangedWindow(const uint8_t* fb) {
+  int row0 = -1;
+  int row1 = -1;
+  int byte0 = _wb;
+  int byte1 = -1;
+  for (uint16_t r = 0; r < _h; ++r) {
+    const uint8_t* a = fb + static_cast<uint32_t>(r) * _wb;
+    const uint8_t* b = _grayBase + static_cast<uint32_t>(r) * _wb;
+    if (memcmp(a, b, _wb) == 0) continue;
+    if (row0 < 0) row0 = r;
+    row1 = r;
+    for (int i = 0; i < byte0; ++i) {
+      if (a[i] != b[i]) {
+        byte0 = i;
+        break;
+      }
+    }
+    for (int i = _wb - 1; i > byte1; --i) {
+      if (a[i] != b[i]) {
+        byte1 = i;
+        break;
+      }
+    }
+  }
+  if (row0 < 0) return false;
+  _winRow0 = static_cast<uint16_t>(row0);
+  _winRow1 = static_cast<uint16_t>(row1);
+  _winByte0 = static_cast<uint16_t>(byte0);
+  _winByte1 = static_cast<uint16_t>(byte1);
+  return true;
+}
+
+void Uc8279X4Driver::streamWindow(EpdBus& bus, uint8_t ramCmd, const uint8_t* fb) {
+  uint8_t buf[1024];
+  uint16_t used = 0;
+  const uint16_t bytes = _winByte1 - _winByte0 + 1;
+  bus.cmd(ramCmd);
+  auto txn = bus.beginTxn();
+  for (uint16_t r = _winRow0; r <= _winRow1; ++r) {
+    if (used + bytes > sizeof(buf)) {
+      txn.writeBytes(buf, used);
+      used = 0;
+    }
+    memcpy(buf + used, fb + static_cast<uint32_t>(r) * _wb + _winByte0, bytes);
+    used = static_cast<uint16_t>(used + bytes);
+  }
+  if (used) txn.writeBytes(buf, used);
 }
 
 // Refresh a single rectangle instead of the whole panel.
@@ -557,11 +686,25 @@ void Uc8279X4Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   _pendingRefresh = false;
 
   bus.waitRefreshComplete(" 8279x4_DRF");
-  if (_pendingPartial) bus.cmd(CMD_PARTIAL_OUT);
+  _timings.waveformUs = phaseUs();
+  if (_windowActive) {
+    sendPartialWindow(bus);
+    streamWindow(bus, CMD_DTM1, _grayBase);
+    bus.cmd(CMD_PARTIAL_OUT);
+    _windowActive = false;
+  } else {
+    if (_pendingPartial) bus.cmd(CMD_PARTIAL_OUT);
 
-  // Sync the OLD plane (0x10) with the just-displayed frame so the NEXT partial
-  // diffs against it (same ghosting management as the UC8179 sibling).
-  streamPlane(bus, CMD_DTM1, fb);
+    // Sync the OLD plane (0x10) with the just-displayed frame so the NEXT partial
+    // diffs against it (same ghosting management as the UC8179 sibling).
+    const bool keepRef = _diffWindow && _grayBaseValid && _grayBase != nullptr;
+    streamPlane(bus, CMD_DTM1, keepRef ? _grayBase : fb);
+    _diffRefValid = keepRef;
+  }
+  _timings.oldPlaneUs = phaseUs();
+  _timings.refreshes = _lastTimings.refreshes + 1;
+  _timings.skipped = _lastTimings.skipped;
+  _lastTimings = _timings;
   _oldPlaneValid = true;
   _needFullClear = false;
 
@@ -574,6 +717,7 @@ void Uc8279X4Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
 
 void Uc8279X4Driver::requestResync(uint8_t settlePasses) {
   _textAa.invalidate();
+  _diffRefValid = false;
   _grayImagePass = false;
   _absoluteInput = false;
   _directGrayPass = false;
@@ -585,6 +729,7 @@ void Uc8279X4Driver::skipInitialResync() { _needFullClear = false; }
 
 void Uc8279X4Driver::deepSleep(EpdBus& bus) {
   _textAa.invalidate();
+  _diffRefValid = false;
   _directGrayOnPanel = false;
   _grayImagePass = false;
   _absoluteInput = false;
@@ -618,6 +763,7 @@ GrayscaleCapabilities Uc8279X4Driver::grayscaleCapabilities(GrayscaleMode mode) 
 
 void Uc8279X4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback,
                                     bool turnOff) {
+  _diffRefValid = false;
   if (mode == GrayscaleMode::Overlay && _readerRefresh && _textAa.ready()) {
     if (fallback != RefreshMode::Fast || _needFullClear) display(bus, fb, nullptr, fallback, false);
     _absoluteInput = false;
@@ -643,6 +789,7 @@ void Uc8279X4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMod
 }
 
 void Uc8279X4Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
+  _diffRefValid = false;
   if (_textAa.active()) { _textAa.stage(0, lsb, 0, _h); return; }
   if (!lsb) return;
   if (_absoluteInput) {
@@ -672,6 +819,7 @@ void Uc8279X4Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
 #endif
 
 void Uc8279X4Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
+  _diffRefValid = false;
   if (_textAa.active()) { _textAa.stage(1, msb, 0, _h); return; }
   if (!msb) return;
   if (_absoluteInput) {
@@ -755,6 +903,7 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
     _textAa.finish(15, -2, -2, -20);
     bus.cmd(CMD_PLL);
     bus.data(_cfg.pll);
+    _pllWritten = _cfg.pll;
     _needFullClear = false;
     _oldPlaneValid = false;
     _redriveAfterGray = true;
@@ -823,6 +972,7 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
   if (imagePacket) {
     bus.cmd(CMD_PLL);
     bus.data(_cfg.pll);
+    _pllWritten = _cfg.pll;
     bus.cmd(CMD_PFS);
     bus.data(_cfg.pfs);
     bus.cmd(CMD_GATE_SCAN);

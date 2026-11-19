@@ -1238,6 +1238,40 @@ void FreeInkDisplay::setFastRefreshCutoffMs(uint16_t ms) {
 
 uint16_t FreeInkDisplay::fastRefreshCutoffMs() const { return _driver ? _driver->fastRefreshCutoffMs() : 0; }
 
+void FreeInkDisplay::setFastRefreshTuning(uint8_t tsset, uint8_t pll) {
+  if (_driver) _driver->setFastRefreshTuning(tsset, pll);
+}
+
+void FreeInkDisplay::setFastRefreshDuScale(uint8_t percent) {
+  if (_driver) _driver->setFastRefreshDuScale(percent);
+}
+
+void FreeInkDisplay::setFastRefreshDiffWindow(bool on) {
+  if (_driver) _driver->setFastRefreshDiffWindow(on);
+}
+
+void FreeInkDisplay::setDisplaySpiHz(uint32_t hz) {
+  if (!_driver || _driver->usesExternalBus()) return;
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  _bus.setSpiHz(hz != 0 ? hz : _driver->spiHz());
+}
+
+bool FreeInkDisplay::lastRefreshTimings(uint32_t out[8]) const {
+  if (!_driver || !out) return false;
+  PanelDriver::RefreshTimings t{};
+  if (!_driver->lastRefreshTimings(t)) return false;
+  out[0] = t.copyUs;
+  out[1] = t.newPlaneUs;
+  out[2] = t.setupUs;
+  out[3] = t.waveformUs;
+  out[4] = t.oldPlaneUs;
+  out[5] = t.planeBytes;
+  out[6] = t.refreshes;
+  out[7] = t.skipped;
+  return true;
+}
+
 void FreeInkDisplay::setHoldPeriodicFullRefresh(bool hold) {
   if (_driver) _driver->setHoldPeriodicFull(hold);
 }

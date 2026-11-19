@@ -145,8 +145,30 @@ class Ssd1677Driver : public PanelDriver {
   // (RED resync) or a promoted single-pass HALF clean in displayImpl/displayWindow.
   // Stock 7.4.4 has a dedicated grey_revert waveform, but it is not yet ported.
   void setCustomLut(EpdBus& bus, bool enabled, const unsigned char* data) override;
+  void setFastRefreshDuScale(uint8_t percent) override { _duScalePct = percent; }
+  void setFastRefreshDiffWindow(bool on) override {
+    _diffWindow = on;
+    _diffRefValid = false;
+  }
+  bool lastRefreshTimings(RefreshTimings& out) const override {
+    out = _lastTimings;
+    return true;
+  }
 
  private:
+  uint8_t _duScalePct = 0;
+  bool _diffWindow = false;
+  bool _diffRefValid = false;
+  uint8_t* _diffBase = nullptr;
+  RefreshTimings _timings{};
+  RefreshTimings _lastTimings{};
+  uint32_t _phaseStartUs = 0;
+  uint32_t phaseUs() {
+    const uint32_t now = micros();
+    const uint32_t d = now - _phaseStartUs;
+    _phaseStartUs = now;
+    return d;
+  }
   X4ProTextAa _textAa;
   const unsigned char* _textLut = nullptr;
   uint8_t* _piccoOld = nullptr;

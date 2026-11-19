@@ -294,6 +294,32 @@ class PanelDriver {
   // Interrupted-refresh cutoff tuning (ED2208: where the gate scan freezes).
   virtual void setFastRefreshCutoffMs(uint16_t ms) { (void)ms; }
   virtual uint16_t fastRefreshCutoffMs() const { return 0; }
+  // Game-mode tuning of Fast refreshes: forced temperature (TSSET) and frame
+  // rate (PLL) override (0 = driver default). Ignored by drivers without them.
+  virtual void setFastRefreshTuning(uint8_t tsset, uint8_t pll) {
+    (void)tsset;
+    (void)pll;
+  }
+  // Game-mode Fast refreshes with a host-loaded DU waveform whose phase frame
+  // counts are scaled to `percent` (0 = driver's built-in/default fast LUT).
+  virtual void setFastRefreshDuScale(uint8_t percent) { (void)percent; }
+  // Game-mode Fast refreshes send and drive only the rectangle that changed
+  // since the last refresh, and skip a frame that did not change.
+  virtual void setFastRefreshDiffWindow(bool on) { (void)on; }
+  struct RefreshTimings {
+    uint32_t copyUs;      // snapshot of the frame for baseline/grayscale
+    uint32_t newPlaneUs;  // streaming the new frame
+    uint32_t setupUs;     // LUT load, registers, power on, until waveform starts
+    uint32_t waveformUs;  // the waveform wait itself (until BUSY releases)
+    uint32_t oldPlaneUs;  // streaming the frame back as the next diff's OLD plane
+    uint32_t planeBytes;  // bytes sent per plane
+    uint32_t refreshes;   // refreshes completed so far
+    uint32_t skipped;     // frames skipped so far because nothing changed
+  };
+  virtual bool lastRefreshTimings(RefreshTimings& out) const {
+    (void)out;
+    return false;
+  }
   // Hold the periodic anti-ghost full refresh through a continuous interaction
   // (e.g. a live slider drag): while set, fast refreshes are never promoted to a
   // full, so the drag stays flash-free. Clear it and force one full afterward to

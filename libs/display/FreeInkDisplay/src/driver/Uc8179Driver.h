@@ -180,6 +180,47 @@ class Uc8179Driver : public PanelDriver {
   bool _pendingRefresh = false;
   bool _pendingTurnOff = false;
   bool _pendingPartial = false;  // this refresh used the PTIN/PTOUT partial path
+
+  // Game-mode Fast tuning (0 = config default) and last written PLL.
+  uint8_t _tuneTsset = 0;
+  uint8_t _tunePll = 0;
+  uint8_t _pllWritten = 0;
+  uint8_t _duScalePct = 0;
+  RefreshTimings _timings{};
+  RefreshTimings _lastTimings{};
+  uint32_t _phaseStartUs = 0;
+  uint32_t phaseUs() {
+    const uint32_t now = micros();
+    const uint32_t d = now - _phaseStartUs;
+    _phaseStartUs = now;
+    return d;
+  }
+  void loadScaledDuLut(EpdBus& bus, uint8_t percent);
+
+  // Game-mode changed-rectangle refreshes. `_grayBase` doubles as the copy of
+  // what both RAM planes hold; `_diffRefValid` says it does.
+  bool _diffWindow = false;
+  bool _diffRefValid = false;
+  bool _windowActive = false;
+  uint16_t _winRow0 = 0, _winRow1 = 0, _winByte0 = 0, _winByte1 = 0;
+  bool findChangedWindow(const uint8_t* fb);
+  void sendPartialWindow(EpdBus& bus);
+  void streamWindow(EpdBus& bus, uint8_t ramCmd, const uint8_t* fb);
+
+ public:
+  void setFastRefreshTuning(uint8_t tsset, uint8_t pll) override {
+    _tuneTsset = tsset;
+    _tunePll = pll;
+  }
+  void setFastRefreshDuScale(uint8_t percent) override { _duScalePct = percent; }
+  void setFastRefreshDiffWindow(bool on) override {
+    _diffWindow = on;
+    _diffRefValid = false;
+  }
+  bool lastRefreshTimings(RefreshTimings& out) const override {
+    out = _lastTimings;
+    return true;
+  }
 };
 
 PanelDriver& uc8179Driver();
