@@ -11,8 +11,8 @@
 #include "src/driver/Uc8179Driver.h"
 #include "src/driver/Uc8279X4Driver.h"
 #include "src/lut/Ssd1677Luts.h"
-#include "src/lut/X4ProTextAaLuts.h"
 #include "src/lut/X4ProImageLuts.h"
+#include "src/lut/X4ProTextAaLuts.h"
 #undef private
 
 using namespace freeink;
@@ -530,8 +530,7 @@ static void testDirectSleep() {
         const auto& source = p ? msb : lsb;
         const auto uploaded = lastPlane(display._bus, p ? 0x13 : 0x10);
         assert(uploaded.size() == 60000);
-        for (unsigned i = 0; i < source.size(); ++i)
-          assert(uploaded[12000 + i] == uint8_t(~source[i]));
+        for (unsigned i = 0; i < source.size(); ++i) assert(uploaded[12000 + i] == uint8_t(~source[i]));
       }
     }
     display.displayGrayBuffer(false);
@@ -642,8 +641,7 @@ static void testUc8279X4WaveformSelection() {
     BoardConfig::ACTIVE.displayControllerVariant = variant;
     const auto classic = render(GrayscaleMode::Direct, 0, false);
     assert(classic == legacy);
-    for (const auto& w : bus.writes)
-      assert(w.command != 0x01 && w.command != 0x2A && w.command != 0x82);
+    for (const auto& w : bus.writes) assert(w.command != 0x01 && w.command != 0x2A && w.command != 0x82);
     unsigned paints = 0;
     for (const auto& w : bus.writes) paints += w.command == 0x12;
     assert(paints == 1);
@@ -826,8 +824,6 @@ static void testDeferredGrayFacadeUsesCurrentDrawFrame() {
   free(driver._grayBase);
 }
 
-
-
 static void testTextWaveforms() {
   auto polarity = [](unsigned level) { return level == 1 ? 1 : level == 2 ? -1 : 0; };
   const int ssdDose[] = {17, -2, -2, -24};
@@ -845,8 +841,7 @@ static void testTextWaveforms() {
     for (unsigned group = 0; group < 7; ++group)
       for (unsigned phase = 0; phase < 4; ++phase)
         dose += polarity((kX4ProTextUc8179[row * 42 + group * 6] >> (6 - phase * 2)) & 3) *
-                kX4ProTextUc8179[row * 42 + group * 6 + phase + 1] *
-                kX4ProTextUc8179[row * 42 + group * 6 + 5];
+                kX4ProTextUc8179[row * 42 + group * 6 + phase + 1] * kX4ProTextUc8179[row * 42 + group * 6 + 5];
     assert(dose == ucDose[row - 1]);
   }
   for (const auto* bank : {kX4ProTextUc8279, kX4ProTextUc8279Zhx}) {
@@ -863,7 +858,7 @@ static void testTextWaveforms() {
   }
 }
 
-template<class Driver>
+template <class Driver>
 static void testLegacyTextStrips() {
   Driver whole, strips;
   EpdBus a, b;
@@ -872,8 +867,9 @@ static void testLegacyTextStrips() {
   const auto base = frame(2), lsb = frame(19), msb = frame(25);
   whole.display(a, base.data(), nullptr, RefreshMode::Full, false);
   strips.display(b, base.data(), nullptr, RefreshMode::Full, false);
-  strips.setReaderRefresh(true); // image pages still paint their base separately
-  a.clear(); b.clear();
+  strips.setReaderRefresh(true);  // image pages still paint their base separately
+  a.clear();
+  b.clear();
   whole.copyGrayscaleLsb(a, lsb.data());
   whole.copyGrayscaleMsb(a, msb.data());
   for (auto plane : {GrayPlane::Lsb, GrayPlane::Msb})
@@ -881,7 +877,8 @@ static void testLegacyTextStrips() {
       strips.writeGrayscalePlaneStrip(b, plane, (plane == GrayPlane::Lsb ? lsb : msb).data() + y * 100, y, 80);
   assert(lastPlane(a, 0x10) == lastPlane(b, 0x10));
   assert(lastPlane(a, 0x13) == lastPlane(b, 0x13));
-  free(whole._grayBase); free(strips._grayBase);
+  free(whole._grayBase);
+  free(strips._grayBase);
 }
 
 static void testTextAaCharge() {
@@ -901,17 +898,20 @@ static void testTextAaCharge() {
   aa.finish(17, -2, -2, -24);
   assert(aa._median == -24);
   compose();
-  assert(aa.high()[1] == 0xff && aa.low()[1] == 0); // unchanged white holds
+  assert(aa.high()[1] == 0xff && aa.low()[1] == 0);  // unchanged white holds
   aa.finish(17, -2, -2, -24);
   base[0] = 0xff;
   compose();
-  assert(aa.low()[0] == 0x80); // old black must receive the white drive
+  assert(aa.low()[0] == 0x80);  // old black must receive the white drive
   aa.finish(17, -2, -2, -24);
   compose();
-  assert(aa.low()[0] == 0x80); // accumulated positive charge needs another pulse
+  assert(aa.low()[0] == 0x80);  // accumulated positive charge needs another pulse
   aa.finish(17, -2, -2, -24);
-  for (int i = 0; i < 200; ++i) { compose(); aa.finish(17, -2, -2, -24); }
-  assert(aa.low()[0] == 0); // white eventually settles back to hold
+  for (int i = 0; i < 200; ++i) {
+    compose();
+    aa.finish(17, -2, -2, -24);
+  }
+  assert(aa.low()[0] == 0);  // white eventually settles back to hold
   aa.begin(base.data());
   aa.stage(0, zero.data(), 80, 80);
   assert(!aa.compose());
@@ -937,7 +937,7 @@ static void testTextAaCharge() {
   assert(!other.planeComplete(0));
 }
 
-template<class Driver>
+template <class Driver>
 static void testOnePassText() {
   Driver d;
   EpdBus bus;
@@ -953,25 +953,26 @@ static void testOnePassText() {
   assert(caps.base == GrayscaleBase::Combined && caps.stripUploads && !caps.asyncBase);
   assert(d.grayscaleCapabilities(GrayscaleMode::Absolute).encoding == imageEncoding);
   for (bool off : {false, true}) {
-    base[1] = off ? 0x0f : 0xf0; // the next page must replace, not overlay, the previous text
+    base[1] = off ? 0x0f : 0xf0;  // the next page must replace, not overlay, the previous text
     bus.clear();
     d.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, RefreshMode::Fast, off);
     for (unsigned y = 0; y < 480; y += 80) {
       d.writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, lsb.data() + y * 100, y, 80);
       d.writeGrayscalePlaneStrip(bus, GrayPlane::Msb, msb.data() + y * 100, y, 80);
     }
-    assert(bus.writes.empty()); // no intermediate B/W presentation
+    assert(bus.writes.empty());  // no intermediate B/W presentation
     d.displayGray(bus, base.data(), off, nullptr, false);
     assert(d._textAa.onPanel() && !d._textAa.active());
     assert(d._textAa.high()[0] == 0x1f);
     assert(d._textAa.high()[1] == base[1]);
     assert((d._textAa.low()[1] & static_cast<uint8_t>(~base[1])) == 0);
-    assert((d._textAa.low()[0] & 0xe0) == 0x60); // black + both gray masks
+    assert((d._textAa.low()[0] & 0xe0) == 0x60);  // black + both gray masks
     unsigned activations = 0;
     for (const auto& w : bus.writes) {
       if constexpr (std::is_same_v<Driver, Ssd1677Driver>) {
         if (w.command == 0x22 && w.bytes == Bytes{0xcc}) ++activations;
-      } else if (w.command == 0x12) ++activations;
+      } else if (w.command == 0x12)
+        ++activations;
     }
     assert(activations == 1 && d._isScreenOn == !off);
     if constexpr (std::is_same_v<Driver, Ssd1677Driver>) {
@@ -1010,14 +1011,14 @@ static void testOnePassText() {
   d.copyGrayscaleLsb(bus, lsb.data());
   bus.clear();
   d.displayGray(bus, base.data(), false, nullptr, false);
-  assert(bus.writes.empty() && !d._textAa.onPanel()); // refuse incomplete page
+  assert(bus.writes.empty() && !d._textAa.onPanel());  // refuse incomplete page
   d.setReaderRefresh(false);
   d.display(bus, base.data(), nullptr, RefreshMode::Fast, true);
   assert(!d._textAa.onPanel());
   if constexpr (!std::is_same_v<Driver, Ssd1677Driver>) free(d._grayBase);
 }
 
-template<class Driver>
+template <class Driver>
 static void testTextAaAllocationFailure() {
   Driver d;
   EpdBus bus;
@@ -1076,6 +1077,40 @@ int main(int argc, char** argv) {
   testSsd();
   testAsyncFrame<Uc8179Driver>();
   testAsyncFrame<Uc8279X4Driver>();
+  {
+    Uc8279X4Driver pulseDrv;
+    assert(pulseDrv.supportsPulseDrive());
+    BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4Pro;
+    assert(pulseDrv.maxGameSpiHz() == 40000000u);
+    EpdBus bus;
+    pulseDrv.begin(bus);
+    Bytes tgt(48000, 0xFF), drv(48000, 0x00);
+    drv[20 * 100 + 5] = 0xAA;
+    drv[21 * 100 + 6] = 0x55;
+    bus.clear();
+    assert(pulseDrv.pulseScan(bus, tgt.data(), drv.data(), 20, 21, 5, 6, 3, false));
+    bool hasPtl = false, hasDrf = false, hasDtm1PostDrf = false;
+    bool hasBwWhiteBoost = false, hasWbBalanced = false;
+    for (const auto& w : bus.writes) {
+      if (w.command == 0x90) hasPtl = true;
+      if (w.command == 0x22 && w.bytes.size() == 42 && w.bytes[1] == 0x86) hasBwWhiteBoost = true;
+      if (w.command == 0x23 && w.bytes.size() == 42 && w.bytes[1] == 0x43 && w.bytes[2] == 0x03) hasWbBalanced = true;
+      if (w.command == 0x12)
+        hasDrf = true;
+      else if (hasDrf && w.command == 0x10)
+        hasDtm1PostDrf = true;
+    }
+    assert(hasPtl && hasDrf && !hasDtm1PostDrf && hasBwWhiteBoost && hasWbBalanced);
+    bus.clear();
+    assert(pulseDrv.pulseScan(bus, tgt.data(), drv.data(), 20, 21, 5, 6, 5, false));
+    bool hasWwSettleHold = false;
+    for (const auto& w : bus.writes) {
+      if (w.command == 0x21 && w.bytes.size() == 42 && w.bytes[1] == 0x81 && w.bytes[2] == 0x09) hasWwSettleHold = true;
+    }
+    assert(hasWwSettleHold);
+    pulseDrv.endPulseDrive(bus);
+    assert(pulseDrv._needFullClear);
+  }
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
   testGrayCleanupBaseline();
 #endif

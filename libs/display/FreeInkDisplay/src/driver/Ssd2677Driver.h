@@ -50,6 +50,16 @@ class Ssd2677Driver : public PanelDriver {
   void deepSleep(EpdBus& bus) override;
   void powerOffBetweenFrames(EpdBus& bus) override;
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+  bool supportsAsyncDisplay() const override;
+  bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+  void displayFinish(EpdBus& bus, const uint8_t* fb) override;
+  void setFastRefreshDuScale(uint8_t percent) override { _duScalePct = percent; }
+  void setFastRefreshDiffWindow(bool on) override { _diffWindow = on; }
+  void endPulseDrive(EpdBus& bus) override;
+  bool lastRefreshTimings(RefreshTimings& out) const override {
+    out = _lastTimings;
+    return true;
+  }
 
   // Overlay AA with the Picco's uploaded gray LUT on both boards. Sticky also
   // uses its OTP image waveform. Picco uploads its own slot-4 waveform.
@@ -81,6 +91,11 @@ class Ssd2677Driver : public PanelDriver {
   void latchOtpWaveform(EpdBus& bus, uint8_t code);
   // exclusive: clear the high bit wherever the low bit is set.
   void sendPacked(EpdBus& bus, const uint8_t* hi, const uint8_t* lo, bool exclusive = false);
+  void sendPackedWindow(EpdBus& bus, const uint8_t* hi, const uint8_t* lo, uint16_t row0, uint16_t row1, uint16_t byte0,
+                        uint16_t byte1);
+  void sendPartialWindow(EpdBus& bus, uint16_t x0, uint16_t x1, uint16_t y0, uint16_t y1);
+  bool findChangedWindow(const uint8_t* fb, uint16_t& row0, uint16_t& row1, uint16_t& byte0, uint16_t& byte1) const;
+  void loadScaledMode3Lut(EpdBus& bus, uint8_t percent);
   bool ensureLsb();
   void powerOn(EpdBus& bus);
   void powerAndRefresh(EpdBus& bus, bool turnOff);
@@ -88,7 +103,7 @@ class Ssd2677Driver : public PanelDriver {
 
   X4ProTextAa _textAa;
   bool _readerRefresh = false;
-  bool _afterReader = false;  // last frame presented a book page
+  bool _afterReader = false;     // last frame presented a book page
   bool _darkBackground = false;  // facade renders inverted frames
   bool _needsPowerOn = true;
   bool _needsInitialFull = true;
@@ -96,6 +111,20 @@ class Ssd2677Driver : public PanelDriver {
   bool _grayPending = false;
   bool _grayMaskReady = false;
   bool _absoluteGray = false;  // the current gray pass began as a complete image
+  uint8_t _duScalePct = 0;
+  bool _diffWindow = false;
+  bool _pendingRefresh = false;
+  bool _pendingTurnOff = false;
+  bool _windowActive = false;
+  RefreshTimings _timings{};
+  RefreshTimings _lastTimings{};
+  uint32_t _phaseStartUs = 0;
+  uint32_t phaseUs() {
+    const uint32_t now = micros();
+    const uint32_t d = now - _phaseStartUs;
+    _phaseStartUs = now;
+    return d;
+  }
   uint8_t* _lsb = nullptr;  // retained LSB mask: the renderer reuses its buffer for the MSB pass
   uint8_t* _old = nullptr;  // retained old plane (last displayed frame); host is single-buffer
                             // so `prev` is always null — mirror stock's obj+0x1020, seeded white

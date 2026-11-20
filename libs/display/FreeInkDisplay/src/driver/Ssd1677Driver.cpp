@@ -1,4 +1,5 @@
 #include "Ssd1677Driver.h"
+
 #include "../lut/X4ProTextAaLuts.h"
 #if __has_include(<esp_rom_sys.h>)
 #include <esp_rom_sys.h>  // ROM printf reaches UART0 consoles (e.g. a USB-serial bridge) when Serial is native USB
@@ -73,17 +74,17 @@ const Ssd1677Config& ssd1677DefaultConfig() {
       0x80,  // borderWaveformInit: stock X4 init border
       0x5A,  // HALF refresh temperature
       lut_grayscale,
-      0xF7,  // fullSeqOverride: stock X4 full update sequence
-      0xFC,  // fastSeqOverride: stock X4 partial update sequence
-      0xD7,  // halfSeqOverride: stock X4 warmed/full-clean update sequence
-      0xC0,  // borderWaveformFull: stock X4 border
-      0xC0,  // borderWaveformFast: stock X4 border
-      0xC0,  // borderWaveformHalf: stock X4 border
-      0xC0,  // borderWaveformGray: written explicitly with the external AA LUT (vendor
-             // reference stage 2); same value the B/W paths leave in the register, so
-             // the wire state is unchanged — just no longer relying on carry-over
-      false, // grayPowerUpFirst
-      true,  // absoluteGrayscale: verified X4 factory LUT
+      0xF7,   // fullSeqOverride: stock X4 full update sequence
+      0xFC,   // fastSeqOverride: stock X4 partial update sequence
+      0xD7,   // halfSeqOverride: stock X4 warmed/full-clean update sequence
+      0xC0,   // borderWaveformFull: stock X4 border
+      0xC0,   // borderWaveformFast: stock X4 border
+      0xC0,   // borderWaveformHalf: stock X4 border
+      0xC0,   // borderWaveformGray: written explicitly with the external AA LUT (vendor
+              // reference stage 2); same value the B/W paths leave in the register, so
+              // the wire state is unchanged — just no longer relying on carry-over
+      false,  // grayPowerUpFirst
+      true,   // absoluteGrayscale: verified X4 factory LUT
   };
   return cfg;
 }
@@ -100,21 +101,21 @@ static const Ssd1677Config& ssd1677StickyConfig() {
   static const Ssd1677Config cfg = {
       {0xAE, 0xC7, 0xC3, 0xC0, 0x80},  // booster soft-start (matches Seeed's panel driver)
       DRIVER_OUTPUT_SCAN,
-      0x01,  // borderWaveformInit: vendor FULL/partial-clear border
-      0x5A,  // halfRefreshTemp (unused once fullSeqOverride loads temperature itself)
+      0x01,                  // borderWaveformInit: vendor FULL/partial-clear border
+      0x5A,                  // halfRefreshTemp (unused once fullSeqOverride loads temperature itself)
       lut_grayscale_sticky,  // own copy: voltage tail is per-module, tune there
                              // (see Ssd1677Luts.h), never in the shared X4 LUT
-      0xF7,  // fullSeqOverride: vendor FULL update sequence
-      0xFF,  // fastSeqOverride: vendor PARTIAL/DU update sequence (the actual fast path)
-      0x00,  // halfSeqOverride: use fullSeqOverride
-      0x01,  // borderWaveformFull: vendor FULL/partial-clear border
-      0x80,  // borderWaveformFast: vendor PARTIAL/DU border (stops the dark edge ring)
-      0x00,  // borderWaveformHalf: use borderWaveformFull
-      0x80,  // borderWaveformGray: hold at VCOM; follow-LUT (0x01) drives the border
-             // black under the grayscale LUT (black frame on every AA/cover refresh)
-      true,  // grayPowerUpFirst: vendor sequences power down after every refresh, so
-             // settle the rails before the short gray LUT phases (see Ssd1677Config)
-      true,  // absoluteGrayscale
+      0xF7,                  // fullSeqOverride: vendor FULL update sequence
+      0xFF,                  // fastSeqOverride: vendor PARTIAL/DU update sequence (the actual fast path)
+      0x00,                  // halfSeqOverride: use fullSeqOverride
+      0x01,                  // borderWaveformFull: vendor FULL/partial-clear border
+      0x80,                  // borderWaveformFast: vendor PARTIAL/DU border (stops the dark edge ring)
+      0x00,                  // borderWaveformHalf: use borderWaveformFull
+      0x80,                  // borderWaveformGray: hold at VCOM; follow-LUT (0x01) drives the border
+                             // black under the grayscale LUT (black frame on every AA/cover refresh)
+      true,                  // grayPowerUpFirst: vendor sequences power down after every refresh, so
+                             // settle the rails before the short gray LUT phases (see Ssd1677Config)
+      true,                  // absoluteGrayscale
   };
   return cfg;
 }
@@ -140,10 +141,26 @@ static const Ssd1677Config& ssd1677StickyTextConfig() {
 // Ssd1677Luts.h). borderWaveformGray matches the X4's 0xC0 written alongside
 // that LUT.
 static const Ssd1677Config& ssd1677MetalioConfig() {
-  static const Ssd1677Config cfg = {
-      {0xAE, 0xC7, 0xC3, 0xC0, 0x80}, 0x02, 0x01, 0x6A, lut_grayscale_metalio,
-      0xF7, 0xFC, 0xD7, 0x01, 0x80, 0x01, 0xC0, false, true, true, true, true, true,
-      lut_factory_quality_metalio, lut_fast_metalio};
+  static const Ssd1677Config cfg = {{0xAE, 0xC7, 0xC3, 0xC0, 0x80},
+                                    0x02,
+                                    0x01,
+                                    0x6A,
+                                    lut_grayscale_metalio,
+                                    0xF7,
+                                    0xFC,
+                                    0xD7,
+                                    0x01,
+                                    0x80,
+                                    0x01,
+                                    0xC0,
+                                    false,
+                                    true,
+                                    true,
+                                    true,
+                                    true,
+                                    true,
+                                    lut_factory_quality_metalio,
+                                    lut_fast_metalio};
   return cfg;
 }
 #endif
@@ -262,8 +279,8 @@ static uint8_t piccoClassify(const uint8_t id[10]) {
 }
 
 static Ssd1677Config piccoConfig(uint8_t border, const unsigned char* fast, const unsigned char* full) {
-  Ssd1677Config c = {{0xAE, 0xC7, 0xC3, 0xC0, 0x80}, DRIVER_OUTPUT_SCAN, border, 0x5A, lut_grayscale_sticky,
-                     0xF7, 0xDF, 0xD7};
+  Ssd1677Config c = {
+      {0xAE, 0xC7, 0xC3, 0xC0, 0x80}, DRIVER_OUTPUT_SCAN, border, 0x5A, lut_grayscale_sticky, 0xF7, 0xDF, 0xD7};
   c.piccoWaveforms = true;
   c.grayPowerUpFirst = true;
   c.borderWaveformGray = 0x80;
@@ -317,16 +334,20 @@ static const Ssd1677Config& ssd1677PiccoConfig() {
     c.factoryGrayLut = lut_picco_depg_image;
     c.readerFastLut = lut_picco_depg_custom_fast;  // same drive for UI and book pages
     c.textAaLut = lut_picco_depg_text;
-    c.fastSeqOverride = 0xDC;                      // UI: stock mode 3 keeps the rails on
+    c.fastSeqOverride = 0xDC;  // UI: stock mode 3 keeps the rails on
     return c;
   }();
   static const Ssd1677Config opm = piccoStockConfig(0x03, lut_picco_opm_image);
 
   switch (piccoProbePanel()) {
-    case PiccoYrd0426: return yrd;
-    case PiccoDepg0397: return depg;
-    case PiccoOpm040b3: return opm;
-    default: return ssd1677StickyConfig();  // unrecognized ID: previous generic config
+    case PiccoYrd0426:
+      return yrd;
+    case PiccoDepg0397:
+      return depg;
+    case PiccoOpm040b3:
+      return opm;
+    default:
+      return ssd1677StickyConfig();  // unrecognized ID: previous generic config
   }
 }
 #endif
@@ -394,9 +415,11 @@ Ssd1677Driver::Ssd1677Driver(const Ssd1677Config& cfg)
       _bufferSize(static_cast<uint32_t>(BoardConfig::ACTIVE.displayWidth / 8) * BoardConfig::ACTIVE.displayHeight),
       _mirrorX(BoardConfig::ACTIVE.orientation.mirrorX),
 #if defined(FREEINK_DISPLAY_FLIPPED) || defined(FLIPPED)
-      _mirrorY(true) {}  // FREEINK_DISPLAY_FLIPPED maps to mirrorY
+      _mirrorY(true) {
+}  // FREEINK_DISPLAY_FLIPPED maps to mirrorY
 #else
-      _mirrorY(BoardConfig::ACTIVE.orientation.mirrorY) {}
+      _mirrorY(BoardConfig::ACTIVE.orientation.mirrorY) {
+}
 #endif
 
 uint32_t Ssd1677Driver::spiHz() const {
@@ -422,11 +445,6 @@ void Ssd1677Driver::begin(EpdBus& bus) {
     _piccoGrayPending = false;
   }
 #endif
-#if defined(BOARD_HAS_PSRAM)
-  if (!_diffBase) {
-    _diffBase = static_cast<uint8_t*>(heap_caps_malloc(_bufferSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-  }
-#endif
   _diffRefValid = false;
 }
 
@@ -443,19 +461,31 @@ void Ssd1677Driver::initController(EpdBus& bus) {
 
   if (_cfg.piccoWaveforms) {
     // BOOX 2959 uses the same init bytes for YRD/DEPG; OPM has its own startup paint.
-    struct StockInit { uint8_t command, size, data[5]; };
+    struct StockInit {
+      uint8_t command, size, data[5];
+    };
     static const StockInit init[] = {
-        {0x01, 3, {0x01, 0x8F, 0x02}}, {0x11, 1, {0x01}},
-        {0x44, 4, {0x00, 0x00, 0x03, 0x1F}}, {0x45, 4, {0x01, 0x8F, 0x00, 0x00}},
-        {0x4E, 2, {0x00, 0x00}}, {0x4F, 2, {0x01, 0x8F}},
-        {0x3C, 1, {0x01}}, {0x21, 2, {0x00, 0x00}},
-        {0x0C, 5, {0xAE, 0xC7, 0xC3, 0xC0, 0x80}}, {0x18, 1, {0x80}},
+        {0x01, 3, {0x01, 0x8F, 0x02}},
+        {0x11, 1, {0x01}},
+        {0x44, 4, {0x00, 0x00, 0x03, 0x1F}},
+        {0x45, 4, {0x01, 0x8F, 0x00, 0x00}},
+        {0x4E, 2, {0x00, 0x00}},
+        {0x4F, 2, {0x01, 0x8F}},
+        {0x3C, 1, {0x01}},
+        {0x21, 2, {0x00, 0x00}},
+        {0x0C, 5, {0xAE, 0xC7, 0xC3, 0xC0, 0x80}},
+        {0x18, 1, {0x80}},
     };
     static const StockInit opmInit[] = {
-        {0x01, 3, {0xDF, 0x01, 0x02}}, {0x11, 1, {0x00}},
-        {0x44, 4, {0x1F, 0x03, 0x00, 0x00}}, {0x45, 4, {0xDF, 0x01, 0x00, 0x00}},
-        {0x18, 1, {0x80}}, {0x0C, 5, {0xAE, 0xC7, 0xC3, 0xC0, 0x80}},
-        {0x22, 1, {0xF7}}, {0x3C, 1, {0x03}}, {0x46, 1, {0xE7}},
+        {0x01, 3, {0xDF, 0x01, 0x02}},
+        {0x11, 1, {0x00}},
+        {0x44, 4, {0x1F, 0x03, 0x00, 0x00}},
+        {0x45, 4, {0xDF, 0x01, 0x00, 0x00}},
+        {0x18, 1, {0x80}},
+        {0x0C, 5, {0xAE, 0xC7, 0xC3, 0xC0, 0x80}},
+        {0x22, 1, {0xF7}},
+        {0x3C, 1, {0x03}},
+        {0x46, 1, {0xE7}},
     };
     const bool opm = _cfg.factoryGrayLut == lut_picco_opm_image;
     const auto* entries = opm ? opmInit : init;
@@ -492,9 +522,8 @@ void Ssd1677Driver::initController(EpdBus& bus) {
   // gate scan order (TB bit) for an upside-down mount.
   bus.cmd(CMD_DRIVER_OUTPUT_CONTROL);
 #if FREEINK_DEVICE_PICCO
-  const bool stockGateOutput = _cfg.piccoWaveforms &&
-      (BoardConfig::ACTIVE.displayControllerVariant == PiccoDepg0397 ||
-       BoardConfig::ACTIVE.displayControllerVariant == PiccoYrd0426);
+  const bool stockGateOutput = _cfg.piccoWaveforms && (BoardConfig::ACTIVE.displayControllerVariant == PiccoDepg0397 ||
+                                                       BoardConfig::ACTIVE.displayControllerVariant == PiccoYrd0426);
   // BOOX 2959 sends these bytes verbatim for DEPG0397/YRD0426.
   bus.data(stockGateOutput ? 0x01 : (_h - 1) % 256);
   bus.data(stockGateOutput ? 0x8F : (_h - 1) / 256);
@@ -570,8 +599,7 @@ void Ssd1677Driver::writeRam(EpdBus& bus, uint8_t ramCmd, const uint8_t* data, u
     ones += data[i] == 0xFF;
   }
   EPD_LOG("[SSD1677] RAM 0x%02x %u B: 00=%u FF=%u first=%02x mid=%02x src=%s\n", ramCmd, (unsigned)size,
-                 (unsigned)zeros, (unsigned)ones, data[0], data[size / 2],
-                 data == _piccoOld ? "piccoOld" : "facade");
+          (unsigned)zeros, (unsigned)ones, data[0], data[size / 2], data == _piccoOld ? "piccoOld" : "facade");
 #endif
   bus.cmd(ramCmd);
   bus.data(data, static_cast<uint16_t>(size));
@@ -596,8 +624,8 @@ void Ssd1677Driver::refresh(EpdBus& bus, RefreshMode mode, bool turnOff, bool as
   // keeps the reading waveform (reader menu, footnotes over a page).
   const bool reading = _readerRefresh || _afterReader;
   _afterReader = _readerRefresh;
-  const unsigned char* fastLut = reading && (_cfg.readerFastLut || _cfg.piccoStockGrayscale)
-                                     ? _cfg.readerFastLut : _cfg.fastLut;
+  const unsigned char* fastLut =
+      reading && (_cfg.readerFastLut || _cfg.piccoStockGrayscale) ? _cfg.readerFastLut : _cfg.fastLut;
   const unsigned char* modeLut = (mode == RefreshMode::Fast)   ? fastLut
                                  : (mode == RefreshMode::Half) ? _cfg.halfLut
                                                                : _cfg.fullLut;
@@ -634,10 +662,9 @@ void Ssd1677Driver::refresh(EpdBus& bus, RefreshMode mode, bool turnOff, bool as
   // every "fast" refresh); these values fix that. Skipped while a custom grayscale
   // LUT is active (that path needs the 0x0C sequence with the loaded LUT).
   const uint8_t fastSequence = reading && _cfg.piccoWaveforms ? 0xDF : _cfg.fastSeqOverride;
-  const uint8_t seqOverride = (mode == RefreshMode::Fast) ? fastSequence
-                              : (mode == RefreshMode::Half && _cfg.halfSeqOverride != 0)
-                                  ? _cfg.halfSeqOverride
-                                  : _cfg.fullSeqOverride;
+  const uint8_t seqOverride = (mode == RefreshMode::Fast)                                ? fastSequence
+                              : (mode == RefreshMode::Half && _cfg.halfSeqOverride != 0) ? _cfg.halfSeqOverride
+                                                                                         : _cfg.fullSeqOverride;
   // Keep the established absolute-image recovery sequence, including rail enable.
   if (grayRecovery && boardLut && _cfg.borderWaveformGray != 0) {
     bus.cmd(CMD_BORDER_WAVEFORM);
@@ -668,10 +695,9 @@ void Ssd1677Driver::refresh(EpdBus& bus, RefreshMode mode, bool turnOff, bool as
     // Track the border waveform to the refresh mode (vendor parity): a partial/DU
     // (fast) refresh leaves the border driven dark if it keeps the full-refresh
     // border, producing a black ring around the page. 0 = leave the init value.
-    const uint8_t border = (mode == RefreshMode::Fast) ? _cfg.borderWaveformFast
-                           : (mode == RefreshMode::Half && _cfg.borderWaveformHalf != 0)
-                               ? _cfg.borderWaveformHalf
-                               : _cfg.borderWaveformFull;
+    const uint8_t border = (mode == RefreshMode::Fast)                                   ? _cfg.borderWaveformFast
+                           : (mode == RefreshMode::Half && _cfg.borderWaveformHalf != 0) ? _cfg.borderWaveformHalf
+                                                                                         : _cfg.borderWaveformFull;
     if (border != 0) {
       bus.cmd(CMD_BORDER_WAVEFORM);
       bus.data(border);
@@ -799,8 +825,7 @@ void Ssd1677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
 // Skips the single-buffer post-refresh baseline resync — the facade supplies
 // `prev` (its shadow) on shadowed updates, and the no-shadow/grayscale flow
 // re-seeds the baseline itself (cleanupGrayscaleBuffers).
-bool Ssd1677Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode,
-                                 bool turnOff) {
+bool Ssd1677Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
   _phaseStartUs = micros();
   _timings = {};
   if (_diffWindow && _diffRefValid && mode == RefreshMode::Fast && !_needsInitialFull && !_needsGrayClear &&
@@ -815,12 +840,92 @@ bool Ssd1677Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* 
   if (_diffWindow && _diffRefValid && effPrev == nullptr && !_cfg.piccoWaveforms && _diffBase != nullptr) {
     effPrev = _diffBase;
   }
+  const bool canWindow = _diffWindow && _diffRefValid && mode == RefreshMode::Fast && !_needsInitialFull &&
+                         !_needsGrayClear && !_inGrayscaleMode && !_darkBackground && !_mirrorX && !_mirrorY &&
+                         fb != nullptr && _diffBase != nullptr && !(_cfg.piccoWaveforms && _piccoGrayPending);
+  if (canWindow) {
+    int r0 = -1, r1 = -1;
+    int b0 = _wb, b1 = -1;
+    for (uint16_t r = 0; r < _h; ++r) {
+      const uint8_t* a = fb + static_cast<uint32_t>(r) * _wb;
+      const uint8_t* b = _diffBase + static_cast<uint32_t>(r) * _wb;
+      if (memcmp(a, b, _wb) == 0) continue;
+      if (r0 < 0) r0 = r;
+      r1 = r;
+      for (int i = 0; i < b0; ++i) {
+        if (a[i] != b[i]) {
+          b0 = i;
+          break;
+        }
+      }
+      for (int i = static_cast<int>(_wb) - 1; i > b1; --i) {
+        if (a[i] != b[i]) {
+          b1 = i;
+          break;
+        }
+      }
+    }
+    if (r0 < 0) {
+      _timings.copyUs = phaseUs();
+      ++_lastTimings.skipped;
+      return false;
+    }
+    const uint16_t x = static_cast<uint16_t>(b0 * 8);
+    const uint16_t y = static_cast<uint16_t>(r0);
+    const uint16_t w = static_cast<uint16_t>((b1 - b0 + 1) * 8);
+    const uint16_t h = static_cast<uint16_t>(r1 - r0 + 1);
+    const uint16_t bytes = static_cast<uint16_t>(b1 - b0 + 1);
+    const uint8_t* redSrc = (_cfg.piccoWaveforms && _piccoOld) ? _piccoOld : effPrev;
+    _textAa.invalidate();
+    _piccoAbsoluteRetained = false;
+    _piccoGrayPending = false;
+    _pendingFrameSync = _cfg.blackPulseClean;
+    setRamArea(bus, x, y, w, h);
+    {
+      uint8_t rowBuf[128];
+      bus.cmd(CMD_WRITE_RAM_BW);
+      {
+        auto txn = bus.beginTxn();
+        for (uint16_t r = y; r <= static_cast<uint16_t>(r1); ++r) {
+          memcpy(rowBuf, fb + static_cast<uint32_t>(r) * _wb + b0, bytes);
+          txn.writeBytes(rowBuf, bytes);
+        }
+      }
+      if (redSrc != nullptr) {
+        setRamArea(bus, x, y, w, h);
+        bus.cmd(CMD_WRITE_RAM_RED);
+        {
+          auto txn = bus.beginTxn();
+          for (uint16_t r = y; r <= static_cast<uint16_t>(r1); ++r) {
+            memcpy(rowBuf, redSrc + static_cast<uint32_t>(r) * _wb + b0, bytes);
+            txn.writeBytes(rowBuf, bytes);
+          }
+        }
+      }
+    }
+    _timings.newPlaneUs = phaseUs();
+    _timings.planeBytes = static_cast<uint32_t>(bytes) * h;
+    for (uint16_t r = y; r <= static_cast<uint16_t>(r1); ++r) {
+      const uint32_t at = static_cast<uint32_t>(r) * _wb + b0;
+      memcpy(_diffBase + at, fb + at, bytes);
+    }
+    _diffRefValid = true;
+    _timings.copyUs = phaseUs();
+    refresh(bus, RefreshMode::Fast, turnOff, /*async=*/true, false);
+    _timings.setupUs = phaseUs();
+    return true;
+  }
   displayImpl(bus, fb, effPrev, mode, turnOff, /*async=*/true);
   _timings.newPlaneUs = phaseUs();
   _timings.planeBytes = _bufferSize;
-  if (_diffBase != nullptr && fb != nullptr) {
+#if defined(BOARD_HAS_PSRAM)
+  if (_diffWindow && _diffBase == nullptr) {
+    _diffBase = static_cast<uint8_t*>(heap_caps_malloc(_bufferSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  }
+#endif
+  if (_diffWindow && _diffBase != nullptr && fb != nullptr) {
     memcpy(_diffBase, fb, _bufferSize);
-    _diffRefValid = _diffWindow;
+    _diffRefValid = true;
   }
   _timings.copyUs = phaseUs();
   return true;
@@ -923,8 +1028,10 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
     // metalio-hw-test lv_adapter_display.cc::PeriodicBlackPulseClear: avoid
     // the multi-flash OTP D7 waveform, using old -> black -> target via FC.
     // Cold controller RAM has no valid previous image; the demo seeds white.
-    if (cold) bus.fillPlane(CMD_WRITE_RAM_RED, 0xFF, _h, _wb);
-    else if (prev) writeRam(bus, CMD_WRITE_RAM_RED, prev, _bufferSize);
+    if (cold)
+      bus.fillPlane(CMD_WRITE_RAM_RED, 0xFF, _h, _wb);
+    else if (prev)
+      writeRam(bus, CMD_WRITE_RAM_RED, prev, _bufferSize);
     bus.fillPlane(CMD_WRITE_RAM_BW, 0x00, _h, _wb);
     refresh(bus, RefreshMode::Fast, false, false);
     setRamArea(bus, 0, 0, _w, _h);
@@ -970,8 +1077,7 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
   // BW/RED baseline instead of assuming BW survived the refresh unchanged.
   // (Async updates always come with a facade-owned prev, so this never runs
   // while a refresh is still in flight.)
-  if ((prev == nullptr || _cfg.blackPulseClean || grayRecovery) && !async &&
-      (!_cfg.piccoWaveforms || grayRecovery)) {
+  if ((prev == nullptr || _cfg.blackPulseClean || grayRecovery) && !async && (!_cfg.piccoWaveforms || grayRecovery)) {
     setRamArea(bus, 0, 0, _w, _h);
     writeRam(bus, CMD_WRITE_RAM_BW, fb, _bufferSize);
     writeRam(bus, CMD_WRITE_RAM_RED, fb, _bufferSize);
@@ -998,7 +1104,8 @@ void Ssd1677Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t*
   // parity), exit grayscale by painting the whole frame with the single-pass
   // HALF clean instead; the window content is part of fb, so nothing is lost.
   if (_inGrayscaleMode || _needsGrayClear) {
-    displayImpl(bus, fb, nullptr, _cfg.halfSeqOverride ? RefreshMode::Half : RefreshMode::Full, turnOff, /*async=*/false);
+    displayImpl(bus, fb, nullptr, _cfg.halfSeqOverride ? RefreshMode::Half : RefreshMode::Full, turnOff,
+                /*async=*/false);
     return;
   }
 
@@ -1049,7 +1156,8 @@ void Ssd1677Driver::seedPreviousFrame(EpdBus& bus, const uint8_t* buf) {
   writeRam(bus, CMD_WRITE_RAM_RED, buf, _bufferSize);
 }
 
-void Ssd1677Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback, bool turnOff) {
+void Ssd1677Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback,
+                                   bool turnOff) {
   if (mode == GrayscaleMode::Overlay && _readerRefresh && _textAa.ready()) {
     if (fallback != RefreshMode::Fast || _needsInitialFull) display(bus, fb, nullptr, fallback, false);
     _absoluteInput = false;
@@ -1081,7 +1189,10 @@ void Ssd1677Driver::writeGrayRam(EpdBus& bus, uint8_t command, const uint8_t* da
 }
 
 void Ssd1677Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
-  if (_textAa.active()) { _textAa.stage(0, lsb, 0, _h); return; }
+  if (_textAa.active()) {
+    _textAa.stage(0, lsb, 0, _h);
+    return;
+  }
   if (!lsb) return;
   setRamArea(bus, 0, 0, _w, _h);
   writeGrayRam(bus, CMD_WRITE_RAM_BW, lsb, _bufferSize);
@@ -1089,7 +1200,10 @@ void Ssd1677Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
 }
 
 void Ssd1677Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
-  if (_textAa.active()) { _textAa.stage(1, msb, 0, _h); return; }
+  if (_textAa.active()) {
+    _textAa.stage(1, msb, 0, _h);
+    return;
+  }
   if (!msb) return;
   setRamArea(bus, 0, 0, _w, _h);
   writeGrayRam(bus, CMD_WRITE_RAM_RED, msb, _bufferSize);
@@ -1099,7 +1213,10 @@ void Ssd1677Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
 
 void Ssd1677Driver::writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, const uint8_t* rows, uint16_t yStart,
                                              uint16_t numRows) {
-  if (_textAa.active()) { _textAa.stage(plane == GrayPlane::Msb, rows, yStart, numRows); return; }
+  if (_textAa.active()) {
+    _textAa.stage(plane == GrayPlane::Msb, rows, yStart, numRows);
+    return;
+  }
   if (!rows || numRows == 0) return;
   const uint16_t len = static_cast<uint16_t>(static_cast<uint32_t>(numRows) * _wb);
   const uint8_t ramCmd = (plane == GrayPlane::Lsb) ? CMD_WRITE_RAM_BW : CMD_WRITE_RAM_RED;
@@ -1132,7 +1249,11 @@ static int textDose(const unsigned char* lut, unsigned row) {
 void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
                                 bool factoryMode) {
   if (_textAa.active()) {
-    if (!_textAa.compose()) { _textAa.invalidate(); _needsInitialFull = true; return; }
+    if (!_textAa.compose()) {
+      _textAa.invalidate();
+      _needsInitialFull = true;
+      return;
+    }
     powerOn(bus);
     setRamArea(bus, 0, 0, _w, _h);
     writeRam(bus, CMD_WRITE_RAM_BW, _textAa.high(), _bufferSize);
@@ -1147,7 +1268,11 @@ void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     bus.data(0xCC);
     bus.cmd(CMD_MASTER_ACTIVATION);
     bus.waitRefreshComplete("SSD1677 one-pass text AA");
-    if (bus.isBusy()) { _textAa.invalidate(); _needsInitialFull = true; return; }
+    if (bus.isBusy()) {
+      _textAa.invalidate();
+      _needsInitialFull = true;
+      return;
+    }
     _textAa.finish(textDose(_textLut, 0), textDose(_textLut, 2), textDose(_textLut, 1), textDose(_textLut, 3));
     _isScreenOn = true;
     _needsInitialFull = _needsGrayClear = false;
@@ -1211,8 +1336,7 @@ void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
   if (selectedLut == nullptr) {
     // Picco factoryGrayLut is a 105-byte stock table without voltages; don't load it here.
     const bool fullFactoryLut = _cfg.factoryGrayLut && !_cfg.piccoStockGrayscale;
-    selectedLut = factoryMode ? (fullFactoryLut ? _cfg.factoryGrayLut : lut_factory_quality)
-                              : _cfg.grayLut;
+    selectedLut = factoryMode ? (fullFactoryLut ? _cfg.factoryGrayLut : lut_factory_quality) : _cfg.grayLut;
   }
   if (!factoryMode && lut == nullptr && _cfg.fastLut == lut_picco_depg_custom_fast &&
       selectedLut == lut_grayscale_sticky) {
@@ -1266,8 +1390,8 @@ void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
   _absoluteInput = false;
 }
 
-bool Ssd1677Driver::displayRetainedGrayscaleOverlay(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y,
-                                                    uint16_t w, uint16_t h) {
+bool Ssd1677Driver::displayRetainedGrayscaleOverlay(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w,
+                                                    uint16_t h) {
   if (!_piccoAbsoluteRetained || !w || !h || x >= _w || y >= _h || w > _w - x || h > _h - y) return false;
   // Reuse the two Picco history buffers as immutable absolute planes until a normal paint replaces them.
   _absoluteInput = true;
@@ -1386,33 +1510,41 @@ static const Ssd1677Config& ssd1677ActiveConfig() { return FREEINK_SSD1677_CONFI
 static const Ssd1677Config& ssd1677ActiveConfig() {
   switch (BoardConfig::ACTIVE.board) {
 #if FREEINK_DEVICE_METALIO_EINK4
-    case BoardConfig::Board::MetalioEInk4: return ssd1677MetalioConfig();
+    case BoardConfig::Board::MetalioEInk4:
+      return ssd1677MetalioConfig();
 #endif
-    case BoardConfig::Board::Sticky: return ssd1677StickyTextConfig();
+    case BoardConfig::Board::Sticky:
+      return ssd1677StickyTextConfig();
     // Waveshare ESP32-S3-ePaper-3.97: the vendor driver's bring-up is byte-identical
     // to Seeed's (booster AE C7 C3 C0 80, border 0x01, 0x22 = F7 full / FF partial /
     // D7 fast), so it runs the same config. Grayscale LUT is Sticky's — same panel
     // class, but tune here if a unit shows banding.
-    case BoardConfig::Board::WsEpaper397: return ssd1677StickyConfig();
+    case BoardConfig::Board::WsEpaper397:
+      return ssd1677StickyConfig();
 #if FREEINK_DEVICE_PICCO
     // Onyx Picco / BOOX Tiles: per-panel config picked from the panel's user ID
     // (see ssd1677PiccoConfig).
-    case BoardConfig::Board::Picco: return ssd1677PiccoConfig();
+    case BoardConfig::Board::Picco:
+      return ssd1677PiccoConfig();
 #endif
-    // X4 Pro runs on the stock X4/GDEQ0426T82 config — same controller and panel
-    // class, confirmed painting on hardware. No custom LUT or drive voltages needed.
-    // Layers the fast-DU shortcut only when the build opts in (ssd1677X4ProConfig).
+      // X4 Pro runs on the stock X4/GDEQ0426T82 config — same controller and panel
+      // class, confirmed painting on hardware. No custom LUT or drive voltages needed.
+      // Layers the fast-DU shortcut only when the build opts in (ssd1677X4ProConfig).
 #ifdef FREEINK_X4PRO_FAST_DU_SHORTCUT
-    case BoardConfig::Board::XteinkX4Pro: return ssd1677X4ProConfig();
+    case BoardConfig::Board::XteinkX4Pro:
+      return ssd1677X4ProConfig();
 #else
-    case BoardConfig::Board::XteinkX4Pro: return ssd1677DefaultConfig();
+    case BoardConfig::Board::XteinkX4Pro:
+      return ssd1677DefaultConfig();
 #endif
-    // X4 layers the fast-DU shortcut on the default only when the build has
-    // opted in (see ssd1677X4Config); stock 0xFC parity otherwise.
+      // X4 layers the fast-DU shortcut on the default only when the build has
+      // opted in (see ssd1677X4Config); stock 0xFC parity otherwise.
 #ifdef FREEINK_X4_FAST_DU_SHORTCUT
-    case BoardConfig::Board::XteinkX4: return ssd1677X4Config();
+    case BoardConfig::Board::XteinkX4:
+      return ssd1677X4Config();
 #endif
-    default: return ssd1677DefaultConfig();
+    default:
+      return ssd1677DefaultConfig();
   }
 }
 #endif

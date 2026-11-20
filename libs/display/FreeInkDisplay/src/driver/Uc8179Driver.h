@@ -100,8 +100,8 @@ class Uc8179Driver : public PanelDriver {
   void beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback, bool turnOff) override;
   void copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) override;
   void copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) override;
-  void writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, const uint8_t* rows,
-                                uint16_t yStart, uint16_t numRows) override;
+  void writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, const uint8_t* rows, uint16_t yStart,
+                                uint16_t numRows) override;
   void displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut, bool factoryMode) override;
   void cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) override;
 
@@ -217,6 +217,7 @@ class Uc8179Driver : public PanelDriver {
     _diffWindow = on;
     _diffRefValid = false;
   }
+  uint32_t maxGameSpiHz() const override;
   bool lastRefreshTimings(RefreshTimings& out) const override {
     out = _lastTimings;
     return true;

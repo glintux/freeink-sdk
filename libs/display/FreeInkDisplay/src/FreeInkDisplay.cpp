@@ -466,7 +466,7 @@ void FreeInkDisplay::releaseBuffers() {
   if (_secondaryLent) return;
 #endif
   if (_buildLent) return;  // the borrower still holds frameBuffer0; returnBuildStorage() first
-  syncPendingAsync();  // a refresh in flight was fed from these buffers
+  syncPendingAsync();      // a refresh in flight was fed from these buffers
   free(frameBuffer0);
   frameBuffer0 = nullptr;
   frameBuffer = nullptr;
@@ -639,6 +639,11 @@ void FreeInkDisplay::syncPendingAsync() {
   // waveform (ISR edge wait, done-level fast path) and runs any post-waveform
   // pipeline (X3 DTM1 sync + conditioning). A plain waitBusy would skip that
   // and leave the controller mid-pipeline.
+  if (_pulsePending && _driver) {
+    DisplayPmLock pmLock;
+    _driver->pulseFinish(_bus);
+    _pulsePending = false;
+  }
   if (!_refreshPending) return;
   DisplayPmLock pmLock;
 #ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
@@ -663,9 +668,7 @@ bool FreeInkDisplay::supportsAsyncRefresh() const {
   return !_inverted && !_inversionDirty && _driver != nullptr && _driver->supportsAsyncDisplay();
 }
 
-bool FreeInkDisplay::grayAllowed() const {
-  return !_inverted || (_driver && _driver->grayscaleWhileInverted());
-}
+bool FreeInkDisplay::grayAllowed() const { return !_inverted || (_driver && _driver->grayscaleWhileInverted()); }
 
 GrayscaleCapabilities FreeInkDisplay::grayscaleCapabilities(GrayscaleMode mode) const {
   if (!_driver || (_inverted && (mode != GrayscaleMode::Overlay || !grayAllowed()))) return {};
@@ -949,10 +952,10 @@ void FreeInkDisplay::displayGrayCalibration(uint16_t customX, uint16_t customY, 
   _driver->displayGrayCalibration(_bus, frameBuffer, customX, customY, customW, customH);
 }
 
-bool FreeInkDisplay::displayRetainedGrayscaleOverlay(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
-                                                    bool restore) {
+bool FreeInkDisplay::displayRetainedGrayscaleOverlay(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool restore) {
   if (!_driver || _inverted || !frameBuffer || !w || !h || x >= getDisplayWidth() || y >= getDisplayHeight() ||
-      w > getDisplayWidth() - x || h > getDisplayHeight() - y) return false;
+      w > getDisplayWidth() - x || h > getDisplayHeight() - y)
+    return false;
   DisplayPmLock pmLock;
   syncPendingAsync();
   cancelGrayscalePass();
@@ -1255,6 +1258,35 @@ void FreeInkDisplay::setDisplaySpiHz(uint32_t hz) {
   DisplayPmLock pmLock;
   syncPendingAsync();
   _bus.setSpiHz(hz != 0 ? hz : _driver->spiHz());
+}
+
+uint32_t FreeInkDisplay::maxGameSpiHz() const { return _driver ? _driver->maxGameSpiHz() : 20000000u; }
+
+bool FreeInkDisplay::supportsPulseDrive() const { return _driver && _driver->supportsPulseDrive(); }
+
+bool FreeInkDisplay::pulseScan(const uint8_t* target, const uint8_t* drive, uint16_t row0, uint16_t row1,
+                               uint16_t byte0, uint16_t byte1, uint8_t frames, bool wait) {
+  if (!_driver || _inverted || _inversionDirty) return false;
+  DisplayPmLock pmLock;
+  if (_refreshPending) syncPendingAsync();
+  const bool started = _driver->pulseScan(_bus, target, drive, row0, row1, byte0, byte1, frames, wait);
+  _pulsePending = started && !wait;
+  return started;
+}
+
+void FreeInkDisplay::pulseFinish() {
+  if (!_pulsePending || !_driver) return;
+  DisplayPmLock pmLock;
+  _driver->pulseFinish(_bus);
+  _pulsePending = false;
+}
+
+void FreeInkDisplay::endPulseDrive() {
+  if (!_driver) return;
+  DisplayPmLock pmLock;
+  if (_refreshPending) syncPendingAsync();
+  _driver->endPulseDrive(_bus);
+  _pulsePending = false;
 }
 
 bool FreeInkDisplay::lastRefreshTimings(uint32_t out[8]) const {

@@ -115,8 +115,10 @@ class PanelDriver {
 
   // Paint a B/W rectangle over the last absolute gray image, or restore it (fb == nullptr).
   // Returns false without painting when no retained image is available. May repaint the full panel.
-  virtual bool displayRetainedGrayscaleOverlay(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y,
-                                               uint16_t w, uint16_t h) { return false; }
+  virtual bool displayRetainedGrayscaleOverlay(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w,
+                                               uint16_t h) {
+    return false;
+  }
 
   // --- grayscale (dual-plane LSB/MSB) ---
   virtual GrayscaleCapabilities grayscaleCapabilities(GrayscaleMode mode = GrayscaleMode::Overlay) const {
@@ -316,6 +318,26 @@ class PanelDriver {
     uint32_t refreshes;   // refreshes completed so far
     uint32_t skipped;     // frames skipped so far because nothing changed
   };
+  // Game-mode pulse drive: drives pixels set in `drive` for `frames` waveform
+  // frames toward `target` (1 white, 0 black) over row0..row1 / byte0..byte1,
+  // holding all other pixels. Returns false where unsupported.
+  virtual bool supportsPulseDrive() const { return false; }
+  virtual uint32_t maxGameSpiHz() const { return spiHz(); }
+  virtual bool pulseScan(EpdBus& bus, const uint8_t* target, const uint8_t* drive, uint16_t row0, uint16_t row1,
+                         uint16_t byte0, uint16_t byte1, uint8_t frames, bool wait) {
+    (void)bus;
+    (void)target;
+    (void)drive;
+    (void)row0;
+    (void)row1;
+    (void)byte0;
+    (void)byte1;
+    (void)frames;
+    (void)wait;
+    return false;
+  }
+  virtual void pulseFinish(EpdBus& bus) { (void)bus; }
+  virtual void endPulseDrive(EpdBus& bus) { (void)bus; }
   virtual bool lastRefreshTimings(RefreshTimings& out) const {
     (void)out;
     return false;

@@ -1,11 +1,11 @@
 #include "Uc8179Driver.h"
-#include "../lut/X4ProTextAaLuts.h"
 
 #include <Arduino.h>
 #include <BoardConfig.h>
 #include <string.h>
 
 #include "../lut/UltraChipDirectGrayLuts.h"
+#include "../lut/X4ProTextAaLuts.h"
 #if defined(BOARD_HAS_PSRAM)
 #include <esp_heap_caps.h>
 #endif
@@ -123,6 +123,10 @@ uint32_t Uc8179Driver::spiHz() const {
   return BoardConfig::ACTIVE.displaySpiHz != 0 ? BoardConfig::ACTIVE.displaySpiHz : 16000000;
 }
 
+uint32_t Uc8179Driver::maxGameSpiHz() const {
+  return BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro ? 40000000u : spiHz();
+}
+
 PanelGeometry Uc8179Driver::geometry() const { return {_w, _h, _wb, _bufferSize}; }
 
 // The OEM init (FUN_4214dff8): PSR, TRES (800x600), GSST, PFS, BTST, E1. No plane
@@ -222,8 +226,7 @@ void Uc8179Driver::restoreBwConfiguration(EpdBus& bus) {
 }
 
 void Uc8179Driver::begin(EpdBus& bus) {
-  _textAa.allocate(BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic(), _wb,
-                   _h);
+  _textAa.allocate(BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic(), _wb, _h);
   _diffRefValid = false;
   _directGrayOnPanel = false;
   _directGrayConfigured = false;
@@ -566,15 +569,10 @@ void Uc8179Driver::sendPartialWindow(EpdBus& bus) {
     yStart = static_cast<uint16_t>(_h - 1 - _winRow1);
     yEnd = static_cast<uint16_t>(_h - 1 - _winRow0);
   }
-  const uint8_t win[9] = {static_cast<uint8_t>(xStart >> 8),
-                          static_cast<uint8_t>(xStart & 0xF8),
-                          static_cast<uint8_t>(xEnd >> 8),
-                          static_cast<uint8_t>(xEnd | 0x07),
-                          static_cast<uint8_t>(yStart >> 8),
-                          static_cast<uint8_t>(yStart & 0xFF),
-                          static_cast<uint8_t>(yEnd >> 8),
-                          static_cast<uint8_t>(yEnd & 0xFF),
-                          0x01};
+  const uint8_t win[9] = {
+      static_cast<uint8_t>(xStart >> 8), static_cast<uint8_t>(xStart & 0xF8), static_cast<uint8_t>(xEnd >> 8),
+      static_cast<uint8_t>(xEnd | 0x07), static_cast<uint8_t>(yStart >> 8),   static_cast<uint8_t>(yStart & 0xFF),
+      static_cast<uint8_t>(yEnd >> 8),   static_cast<uint8_t>(yEnd & 0xFF),   0x01};
   bus.cmdData(CMD_PARTIAL_WINDOW, win, sizeof(win));
 }
 
@@ -644,16 +642,20 @@ void Uc8179Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
     streamWindow(bus, CMD_DTM1, _grayBase);
     bus.cmd(CMD_PARTIAL_OUT);
     _windowActive = false;
+    // Restore the idle CDI (border) after the refresh, as the OEM does.
+    bus.cmd(CMD_VCOM_DATA_INTERVAL);
+    bus.data(_cfg.cdiIdle);  // 0xA9
+    bus.data(CDI_INTERVAL);
   } else {
     if (_pendingPartial) bus.cmd(CMD_PARTIAL_OUT);  // PTOUT closes the partial window
-    const bool keepRef = _diffWindow && _grayBaseValid && _grayBase != nullptr;
-    streamPlane(bus, CMD_DTM1, keepRef ? _grayBase : fb);
-    _diffRefValid = keepRef;
+    // Restore the idle CDI (border) after the refresh, as the OEM does.
+    bus.cmd(CMD_VCOM_DATA_INTERVAL);
+    bus.data(_cfg.cdiIdle);  // 0xA9
+    bus.data(CDI_INTERVAL);
+    const bool hasBase = _grayBaseValid && _grayBase != nullptr;
+    streamPlane(bus, CMD_DTM1, hasBase ? _grayBase : fb);
+    _diffRefValid = _diffWindow && hasBase;
   }
-  // Restore the idle CDI (border) after the refresh, as the OEM does.
-  bus.cmd(CMD_VCOM_DATA_INTERVAL);
-  bus.data(_cfg.cdiIdle);  // 0xA9
-  bus.data(CDI_INTERVAL);
 
   _timings.oldPlaneUs = phaseUs();
   _timings.refreshes = _lastTimings.refreshes + 1;
@@ -812,7 +814,10 @@ void Uc8179Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode 
 
 void Uc8179Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
   _diffRefValid = false;
-  if (_textAa.active()) { _textAa.stage(0, lsb, 0, _h); return; }
+  if (_textAa.active()) {
+    _textAa.stage(0, lsb, 0, _h);
+    return;
+  }
   if (!lsb) return;
   if (_absoluteInput) {
     bus.waitBusy(" absolute plane");
@@ -846,7 +851,10 @@ void Uc8179Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
 
 void Uc8179Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
   _diffRefValid = false;
-  if (_textAa.active()) { _textAa.stage(1, msb, 0, _h); return; }
+  if (_textAa.active()) {
+    _textAa.stage(1, msb, 0, _h);
+    return;
+  }
   if (!msb) return;
   if (_absoluteInput) {
     bus.waitBusy(" absolute plane");
@@ -872,19 +880,25 @@ void Uc8179Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
   }
 }
 
-void Uc8179Driver::writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, const uint8_t* rows,
-                                                   uint16_t yStart, uint16_t numRows) {
+void Uc8179Driver::writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, const uint8_t* rows, uint16_t yStart,
+                                            uint16_t numRows) {
   _textAa.stage(plane == GrayPlane::Msb, rows, yStart, numRows);
   if (!_textAa.active() && _textAa.planeComplete(plane == GrayPlane::Msb)) {
-    if (plane == GrayPlane::Lsb) copyGrayscaleLsb(bus, _textAa.low());
-    else copyGrayscaleMsb(bus, _textAa.high());
+    if (plane == GrayPlane::Lsb)
+      copyGrayscaleLsb(bus, _textAa.low());
+    else
+      copyGrayscaleMsb(bus, _textAa.high());
   }
 }
 
 void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
                                bool factoryMode) {
   if (_textAa.active()) {
-    if (!_textAa.compose()) { _textAa.invalidate(); _needFullClear = true; return; }
+    if (!_textAa.compose()) {
+      _textAa.invalidate();
+      _needFullClear = true;
+      return;
+    }
     bus.waitBusy("8179 text ready");
     streamPlane(bus, CMD_DTM1, _textAa.low());
     streamPlane(bus, CMD_DTM2, _textAa.high());
@@ -902,10 +916,18 @@ void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
     bus.cmd(CMD_VCOM_DATA_INTERVAL);
     bus.data(0x29);
     bus.data(7);
-    if (!_isScreenOn) { bus.cmd(CMD_POWER_ON); bus.waitBusy("8179 text power"); _isScreenOn = true; }
+    if (!_isScreenOn) {
+      bus.cmd(CMD_POWER_ON);
+      bus.waitBusy("8179 text power");
+      _isScreenOn = true;
+    }
     bus.cmd(CMD_DISPLAY_REFRESH);
     bus.waitRefreshComplete("UC8179 one-pass text AA");
-    if (bus.isBusy()) { _textAa.invalidate(); _needFullClear = true; return; }
+    if (bus.isBusy()) {
+      _textAa.invalidate();
+      _needFullClear = true;
+      return;
+    }
     _grayRefreshedOnce = true;
     _textAa.finish(20, -1, -1, -22);
     _needFullClear = false;

@@ -111,8 +111,8 @@ class Uc8279X4Driver : public PanelDriver {
   void beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback, bool turnOff) override;
   void copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) override;
   void copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) override;
-  void writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, const uint8_t* rows,
-                                uint16_t yStart, uint16_t numRows) override;
+  void writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, const uint8_t* rows, uint16_t yStart,
+                                uint16_t numRows) override;
   void displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut, bool factoryMode) override;
   void cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) override;
   // Base frame for a grayscale overlay. The periodic clean the reader asks for
@@ -191,6 +191,11 @@ class Uc8279X4Driver : public PanelDriver {
   uint8_t _tunePll = 0;
   uint8_t _pllWritten = 0;
   uint8_t _duScalePct = 0;
+  uint8_t _pulseFrames = 0;
+  bool _pulsePending = false;
+  bool _pulseDirty = false;
+  uint8_t* _pulseNew = nullptr;
+  uint8_t* _pulseOld = nullptr;
   RefreshTimings _timings{};
   RefreshTimings _lastTimings{};
   uint32_t _phaseStartUs = 0;
@@ -201,6 +206,10 @@ class Uc8279X4Driver : public PanelDriver {
     return d;
   }
   void loadScaledDuLut(EpdBus& bus, uint8_t percent);
+  void loadPulseLut(EpdBus& bus, uint8_t frames);
+  bool preparePulsePlanes(const uint8_t* target, const uint8_t* drive, uint16_t row0, uint16_t row1, uint16_t byte0,
+                          uint16_t byte1);
+  void sendPulsePlanes(EpdBus& bus, uint16_t row0, uint16_t row1, uint16_t byte0, uint16_t byte1, uint32_t size);
 
   // Game-mode changed-rectangle refreshes. `_grayBase` doubles as the copy of
   // what both RAM planes hold; `_diffRefValid` says it does.
@@ -222,6 +231,12 @@ class Uc8279X4Driver : public PanelDriver {
     _diffWindow = on;
     _diffRefValid = false;
   }
+  bool supportsPulseDrive() const override;
+  uint32_t maxGameSpiHz() const override;
+  bool pulseScan(EpdBus& bus, const uint8_t* target, const uint8_t* drive, uint16_t row0, uint16_t row1, uint16_t byte0,
+                 uint16_t byte1, uint8_t frames, bool wait) override;
+  void pulseFinish(EpdBus& bus) override;
+  void endPulseDrive(EpdBus& bus) override;
   bool lastRefreshTimings(RefreshTimings& out) const override {
     out = _lastTimings;
     return true;

@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+
 #include "esp_heap_caps.h"
 #define private public
 #include "FreeInkDisplay.h"
@@ -29,7 +30,8 @@ static const Bytes* lastLut(const EpdBus& bus) {
   return nullptr;
 }
 
-static void expectRefresh(Ssd1677Driver& d, RefreshMode mode, uint8_t ctrl2, const unsigned char* lut, bool turnOff = false) {
+static void expectRefresh(Ssd1677Driver& d, RefreshMode mode, uint8_t ctrl2, const unsigned char* lut,
+                          bool turnOff = false) {
   EpdBus bus;
   const Bytes fb(48000, 0xAA);
   d.display(bus, fb.data(), fb.data(), mode, turnOff);
@@ -70,8 +72,7 @@ static void expectCustomDepg(Ssd1677Driver& d) {
     assert(driven == 17 && ((split[row] >> 4) & 3) == 0);
   }
   for (unsigned i = 0; i < 105; ++i)
-    if (i != 0 && i != 10 && i != 20 && (i < 50 || i > 53))
-      assert(split[i] == lut_picco_depg_fast_slot1[i]);
+    if (i != 0 && i != 10 && i != 20 && (i < 50 || i > 53)) assert(split[i] == lut_picco_depg_fast_slot1[i]);
   assert(!memcmp(lut_picco_depg_custom_fast + 105, lut_grayscale_sticky + 105, 5));
   EpdBus bus;
   Bytes prior(48000, 0x33), target(48000);
@@ -169,15 +170,16 @@ static void expectStockPiccoGray(Ssd1677Driver& d) {
   d.begin(bus);
   d.display(bus, base.data(), nullptr, RefreshMode::Full, false);
   for (bool absolute : {false, true}) {
-    d.beginGrayscale(bus, base.data(), absolute ? GrayscaleMode::Absolute : GrayscaleMode::Overlay,
-                     RefreshMode::Fast, false);
+    d.beginGrayscale(bus, base.data(), absolute ? GrayscaleMode::Absolute : GrayscaleMode::Overlay, RefreshMode::Fast,
+                     false);
     bus.clear();
     d.copyGrayscaleLsb(bus, lsb.data());
     d.writeGrayscalePlaneStrip(bus, GrayPlane::Msb, msb.data(), 0, 480);
     // Absolute planes use the X4 factory encoding (black=11), so they are complemented.
     for (const auto& w : bus.writes) {
       Bytes expected = w.command == 0x24 ? lsb : msb;
-      if (absolute) for (auto& b : expected) b = static_cast<uint8_t>(~b);
+      if (absolute)
+        for (auto& b : expected) b = static_cast<uint8_t>(~b);
       if (w.command == 0x24 || w.command == 0x26) assert(w.bytes == expected);
     }
     bus.clear();
@@ -201,7 +203,8 @@ static void expectStockPiccoGray(Ssd1677Driver& d) {
       if (!absolute && d._cfg.fastLut == lut_picco_depg_custom_fast)
         for (unsigned index : {12u, 22u, 32u}) expected[index] |= 0x01;
       assert(lastLut(bus) && *lastLut(bus) == expected);
-    } else assert(!lastLut(bus));
+    } else
+      assert(!lastLut(bus));
     const bool stickyAa = !absolute && lut == lut_grayscale_sticky;
     uint8_t sequence = lut ? 0xC7 : 0xD7;
     if (wasOn) sequence &= 0x3F;
@@ -228,7 +231,8 @@ static void expectStockPiccoGray(Ssd1677Driver& d) {
       d.display(bus, base.data(), nullptr, RefreshMode::Fast, false);
       for (const auto& w : bus.writes)
         if (w.command == 0x26) assert(w.bytes == Bytes(48000, 0x66));
-    } else assert(d._needsGrayClear && !d._isScreenOn);
+    } else
+      assert(d._needsGrayClear && !d._isScreenOn);
   }
 }
 
@@ -360,8 +364,7 @@ static void expectNightGray(Ssd1677Driver& d) {
     display.displayGrayBuffer(false);
     assert(display._bus.writes.empty());
     display.setInverted(false);
-    if (d._cfg.fastLut == lut_picco_depg_custom_fast)
-      assert(display.grayscaleCapabilities().supported());
+    if (d._cfg.fastLut == lut_picco_depg_custom_fast) assert(display.grayscaleCapabilities().supported());
     d.setReaderRefresh(false);
     return;
   }
@@ -416,7 +419,7 @@ static void expectNightGray2677(Ssd2677Driver& s) {
   for (const auto& w : display._bus.writes)
     if (w.command == 0x10) gray = &w.bytes;
   assert(gray && *gray == Bytes(96000, 0xAA) && s._grayPending);  // (msb 1, lsb 0) per pixel
-  std::memset(display.getFrameBuffer(), 0x00, 48000);  // logical black = wire white
+  std::memset(display.getFrameBuffer(), 0x00, 48000);             // logical black = wire white
   display._bus.clear();
   display.displayBuffer(FreeInkDisplay::FAST_REFRESH, false);
   const Bytes* page = nullptr;
@@ -710,6 +713,54 @@ int main(int argc, char** argv) {
         if (w.command == 0x10) frame = &w.bytes;
       assert(frame && (*frame)[0] == 0x00 && (*frame)[48000] == 0x55);
     }
+    {
+      // Game-mode diff window + async overlap + scaled mode3 on Picco SE0400NQW47:
+      // full-scroll (>1/8) keeps mode3 + power-on instead of collapsing to 684ms fast,
+      // partial box emits 0x83 + smaller 0x10 payload, identical frame skips with 0 writes,
+      // and displayFinish restores full 0x83 window.
+      s.begin(bus);
+      s.display(bus, white.data(), nullptr, RefreshMode::Full, false);
+      assert(!s.supportsAsyncDisplay());
+      s.setFastRefreshDiffWindow(true);
+      s.setFastRefreshDuScale(40);
+      assert(s.supportsAsyncDisplay());
+      // Full-frame invert (>1/8 changed): still uses async scaled mode3, no power-off.
+      bus.clear();
+      assert(s.displayStart(bus, black.data(), nullptr, RefreshMode::Fast, false));
+      const Bytes* gameLut = nullptr;
+      for (const auto& w : bus.writes) {
+        assert(w.command != 0x02);
+        if (w.command == 0x20) gameLut = &w.bytes;
+      }
+      assert(gameLut && gameLut->size() == 535 &&
+             *gameLut != Bytes(lut_picco_se0400_fast, lut_picco_se0400_fast + 535));
+      assert(*gameLut != Bytes(lut_picco_se0400_mode3, lut_picco_se0400_mode3 + 535));
+      s.displayFinish(bus, black.data());
+      assert(!s._needsPowerOn);
+      // Identical frame skips without bus writes.
+      bus.clear();
+      assert(!s.displayStart(bus, black.data(), nullptr, RefreshMode::Fast, false));
+      assert(bus.writes.empty());
+      // Sub-window update sends partial 0x83 and only changed bytes.
+      Bytes small(48000, 0x00);
+      small[10 * 100 + 2] = 0xFF;
+      small[11 * 100 + 3] = 0xFF;
+      bus.clear();
+      assert(s.displayStart(bus, small.data(), nullptr, RefreshMode::Fast, false));
+      const Bytes* partData = nullptr;
+      const Bytes* partWin = nullptr;
+      for (const auto& w : bus.writes) {
+        if (w.command == 0x10) partData = &w.bytes;
+        if (w.command == 0x83 && !partWin) partWin = &w.bytes;
+      }
+      assert(partData && partData->size() == 2 * 2 * 2);  // 2 rows x 2 bytes x 2bpp = 8 bytes
+      assert(partWin && partWin->size() == 9);
+      s.displayFinish(bus, small.data());
+      assert(lastRegister(bus, 0x83) == 0x00);
+      s.setFastRefreshDiffWindow(false);
+      s.setFastRefreshDuScale(0);
+      s.powerOffBetweenFrames(bus);
+    }
     // Overlay AA: LSB mask -> low bit, MSB mask -> high bit, slot-5 LUT.
     assert(s.grayscaleCapabilities(GrayscaleMode::Overlay).supported());
     assert(s.grayscaleCapabilities(GrayscaleMode::Absolute).supported());
@@ -825,8 +876,8 @@ int main(int argc, char** argv) {
   const uint8_t variant = BoardConfig::ACTIVE.displayControllerVariant;
   EpdBus bus;
   d.begin(bus);
-  const Bytes gateOutput = (variant == PiccoYrd0426 || variant == PiccoDepg0397)
-                               ? Bytes{0x01, 0x8F, 0x02} : Bytes{0xDF, 0x01, 0x02};
+  const Bytes gateOutput =
+      (variant == PiccoYrd0426 || variant == PiccoDepg0397) ? Bytes{0x01, 0x8F, 0x02} : Bytes{0xDF, 0x01, 0x02};
   bool sawGateOutput = false;
   for (const auto& write : bus.writes) {
     if (write.command == 0x01) {
@@ -837,8 +888,9 @@ int main(int argc, char** argv) {
   assert(sawGateOutput);
   if (variant == PiccoDepg0397) {
     const std::vector<uint8_t> commands{0x12, 0x01, 0x11, 0x44, 0x45, 0x4E, 0x4F, 0x3C, 0x21, 0x0C, 0x18};
-    const std::vector<Bytes> data{{}, {1, 0x8F, 2}, {1}, {0, 0, 3, 0x1F}, {1, 0x8F, 0, 0},
-                                 {0, 0}, {1, 0x8F}, {1}, {0, 0}, {0xAE, 0xC7, 0xC3, 0xC0, 0x80}, {0x80}};
+    const std::vector<Bytes> data{{},     {1, 0x8F, 2}, {1}, {0, 0, 3, 0x1F}, {1, 0x8F, 0, 0},
+                                  {0, 0}, {1, 0x8F},    {1}, {0, 0},          {0xAE, 0xC7, 0xC3, 0xC0, 0x80},
+                                  {0x80}};
     assert(bus.writes.size() == commands.size());
     for (unsigned i = 0; i < commands.size(); ++i) {
       assert(bus.writes[i].command == commands[i]);
@@ -897,7 +949,10 @@ int main(int argc, char** argv) {
     assert(variant == 0);
     assert(d._cfg.fullLut == nullptr && d._cfg.fastLut == nullptr && d._cfg.grayLut == lut_grayscale_sticky);
   }
-  if (variant == PiccoDepg0397) { expectCustomDepg(d); expectStickyAaPower(d); }
+  if (variant == PiccoDepg0397) {
+    expectCustomDepg(d);
+    expectStickyAaPower(d);
+  }
   expectNightGray(d);
   expectIdlePower(d);
   std::printf("Picco %s: probe, config and refresh sequences passed\n", which);

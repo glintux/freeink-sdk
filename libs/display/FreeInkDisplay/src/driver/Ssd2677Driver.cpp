@@ -92,6 +92,17 @@ inline void packPixels(uint8_t oldByte, uint8_t newByte, uint8_t* out) {
   out[1] = static_cast<uint8_t>((spread[oldByte & 15] << 1) | spread[newByte & 15]);
 }
 
+inline uint8_t encodeLutCount(int n) {
+  if (n < 0) n = 0;
+  if (n > 63) n = 63;
+  static constexpr uint8_t bits[6] = {4, 7, 6, 1, 0, 3};
+  uint8_t v = 0xFF;
+  for (int i = 0; i < 6; ++i) {
+    if ((n >> i) & 1) v = static_cast<uint8_t>(v & ~(1u << bits[i]));
+  }
+  return v;
+}
+
 // 6-bit LUT count: value bits 0..5 on byte bits 4,7,6,1,0,3, active-low.
 inline int lutCount(uint8_t v) {
   static constexpr uint8_t bits[6] = {4, 7, 6, 1, 0, 3};
@@ -144,7 +155,8 @@ void Ssd2677Driver::initPanel(EpdBus& bus) {
   }
   bus.waitBusy(" SSD2677 reset");
   const InitCmd* list = isSticky() ? kStickyInit : kPiccoInit;
-  const size_t count = isSticky() ? sizeof(kStickyInit) / sizeof(kStickyInit[0]) : sizeof(kPiccoInit) / sizeof(kPiccoInit[0]);
+  const size_t count =
+      isSticky() ? sizeof(kStickyInit) / sizeof(kStickyInit[0]) : sizeof(kPiccoInit) / sizeof(kPiccoInit[0]);
   for (size_t i = 0; i < count; ++i) {
     const InitCmd& c = list[i];
     bus.cmd(c.cmd);
@@ -175,6 +187,8 @@ void Ssd2677Driver::latchOtpWaveform(EpdBus& bus, uint8_t code) {
 }
 
 void Ssd2677Driver::begin(EpdBus& bus) {
+  _pendingRefresh = false;
+  _windowActive = false;
   initPanel(bus);
   const PanelGeometry g = geometry();
   _textAa.allocate(true, g.widthBytes, g.height);
@@ -192,7 +206,165 @@ void Ssd2677Driver::begin(EpdBus& bus) {
   if (_old) memset(_old, 0xFF, size);
 }
 
+bool Ssd2677Driver::supportsAsyncDisplay() const { return !isSticky() && _diffWindow; }
+
+void Ssd2677Driver::sendPartialWindow(EpdBus& bus, const uint16_t x0, const uint16_t x1, const uint16_t y0,
+                                      const uint16_t y1) {
+  const uint8_t win[9] = {
+      static_cast<uint8_t>(x0 >> 8),   static_cast<uint8_t>(x0 & 0xF8), static_cast<uint8_t>(x1 >> 8),
+      static_cast<uint8_t>(x1 | 0x07), static_cast<uint8_t>(y0 >> 8),   static_cast<uint8_t>(y0 & 0xFF),
+      static_cast<uint8_t>(y1 >> 8),   static_cast<uint8_t>(y1 & 0xFF), 0x01,
+  };
+  bus.cmd(0x83);
+  bus.data(win, sizeof(win));
+}
+
+bool Ssd2677Driver::findChangedWindow(const uint8_t* fb, uint16_t& row0, uint16_t& row1, uint16_t& byte0,
+                                      uint16_t& byte1) const {
+  const PanelGeometry g = geometry();
+  int r0 = -1, r1 = -1;
+  int b0 = g.widthBytes, b1 = -1;
+  for (uint16_t r = 0; r < g.height; ++r) {
+    const uint8_t* a = fb + static_cast<uint32_t>(r) * g.widthBytes;
+    const uint8_t* b = _old + static_cast<uint32_t>(r) * g.widthBytes;
+    if (memcmp(a, b, g.widthBytes) == 0) continue;
+    if (r0 < 0) r0 = r;
+    r1 = r;
+    for (int i = 0; i < b0; ++i) {
+      if (a[i] != b[i]) {
+        b0 = i;
+        break;
+      }
+    }
+    for (int i = static_cast<int>(g.widthBytes) - 1; i > b1; --i) {
+      if (a[i] != b[i]) {
+        b1 = i;
+        break;
+      }
+    }
+  }
+  if (r0 < 0) return false;
+  row0 = static_cast<uint16_t>(r0);
+  row1 = static_cast<uint16_t>(r1);
+  byte0 = static_cast<uint16_t>(b0);
+  byte1 = static_cast<uint16_t>(b1);
+  return true;
+}
+
+void Ssd2677Driver::loadScaledMode3Lut(EpdBus& bus, const uint8_t percent) {
+  if (percent == 0) {
+    bus.cmd(CMD_LUT);
+    bus.data(lut_picco_se0400_mode3, LUT_LEN);
+    return;
+  }
+  uint8_t scaled[LUT_LEN];
+  for (uint16_t i = 0; i < LUT_LEN; ++i) scaled[i] = pgm_read_byte(&lut_picco_se0400_mode3[i]);
+  for (unsigned t = 0; t < 6; ++t) {
+    for (unsigned g = 0; g < 8; ++g) {
+      const uint16_t off = static_cast<uint16_t>(7 + (t * 8 + g) * 11);
+      if (lutCount(scaled[off]) <= 0) continue;
+      for (unsigned p = 0; p < 8; ++p) {
+        const int frames = lutCount(scaled[off + 3 + p]);
+        if (frames <= 1) continue;
+        int next = (frames * percent + 50) / 100;
+        if (next < 1) next = 1;
+        scaled[off + 3 + p] = encodeLutCount(next);
+      }
+    }
+  }
+  bus.cmd(CMD_LUT);
+  bus.data(scaled, LUT_LEN);
+}
+
+void Ssd2677Driver::sendPackedWindow(EpdBus& bus, const uint8_t* hi, const uint8_t* lo, const uint16_t row0,
+                                     const uint16_t row1, const uint16_t byte0, const uint16_t byte1) {
+  const PanelGeometry g = geometry();
+  static uint8_t chunk[1024];
+  bus.cmd(CMD_DATA);
+  auto txn = bus.beginTxn();
+  uint16_t n = 0;
+  for (uint16_t r = row0; r <= row1; ++r) {
+    const uint32_t row = static_cast<uint32_t>(r) * g.widthBytes;
+    for (uint16_t xb = byte0; xb <= byte1; ++xb) {
+      packPixels(hi[row + xb], lo[row + xb], &chunk[n]);
+      n += 2;
+      if (n == sizeof(chunk)) {
+        txn.writeBytes(chunk, n);
+        n = 0;
+      }
+    }
+  }
+  if (n) txn.writeBytes(chunk, n);
+}
+
+bool Ssd2677Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+  if (_pendingRefresh) displayFinish(bus, fb);
+  if (isSticky() || !_diffWindow || mode != RefreshMode::Fast || _needsInitialFull || _grayPending || _readerRefresh ||
+      _afterReader || _darkBackground || _old == nullptr || fb == nullptr) {
+    if (_windowActive && !isSticky()) {
+      sendPartialWindow(bus, 0, geometry().width - 1, 200, 200 + geometry().height);
+      _windowActive = false;
+    }
+    display(bus, fb, prev, mode, turnOff);
+    return false;
+  }
+
+  _phaseStartUs = micros();
+  _timings = {};
+  uint16_t row0 = 0, row1 = 0, byte0 = 0, byte1 = 0;
+  if (!findChangedWindow(fb, row0, row1, byte0, byte1)) {
+    _timings.copyUs = phaseUs();
+    ++_lastTimings.skipped;
+    return false;
+  }
+  _timings.copyUs = phaseUs();
+  sendPartialWindow(bus, static_cast<uint16_t>(byte0 * 8), static_cast<uint16_t>(byte1 * 8 + 7),
+                    static_cast<uint16_t>(200 + row0), static_cast<uint16_t>(200 + row1 + 1));
+  _windowActive = true;
+  sendPackedWindow(bus, _old, fb, row0, row1, byte0, byte1);
+  _timings.newPlaneUs = phaseUs();
+  _timings.planeBytes = static_cast<uint32_t>(row1 - row0 + 1) * (byte1 - byte0 + 1) * 2u;
+
+  const uint16_t bytes = static_cast<uint16_t>(byte1 - byte0 + 1);
+  const PanelGeometry g = geometry();
+  for (uint16_t r = row0; r <= row1; ++r) {
+    const uint32_t at = static_cast<uint32_t>(r) * g.widthBytes + byte0;
+    memcpy(_old + at, fb + at, bytes);
+  }
+
+  loadScaledMode3Lut(bus, _duScalePct);
+  powerOn(bus);
+  bus.cmd(CMD_REFRESH);
+  bus.data(0x00);
+  _timings.setupUs = phaseUs();
+  _pendingTurnOff = turnOff;
+  _pendingRefresh = true;
+  return true;
+}
+
+void Ssd2677Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
+  (void)fb;
+  if (!_pendingRefresh) return;
+  _pendingRefresh = false;
+  bus.waitRefreshComplete("refresh");
+  _timings.waveformUs = phaseUs();
+  if (_windowActive && !isSticky()) {
+    sendPartialWindow(bus, 0, geometry().width - 1, 200, 200 + geometry().height);
+    _windowActive = false;
+  }
+  _timings.oldPlaneUs = 0;
+  _timings.refreshes = _lastTimings.refreshes + 1;
+  _timings.skipped = _lastTimings.skipped;
+  _lastTimings = _timings;
+  if (_pendingTurnOff) powerOffBetweenFrames(bus);
+}
+
 void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+  if (_pendingRefresh) displayFinish(bus, fb);
+  if (_windowActive && !isSticky()) {
+    sendPartialWindow(bus, 0, geometry().width - 1, 200, 200 + geometry().height);
+    _windowActive = false;
+  }
   (void)prev;  // unused: single-buffer host passes null; we track our own old plane
   _textAa.invalidate();
   // First paint after init clears the panel with the full waveform (stock forces
@@ -201,8 +373,7 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
   // Gray pixels left by the last gray pass start opposite their target so the
   // differential waveform drives each of them.
   if (_grayPending && _old && _lsb) {
-    for (uint32_t i = 0; i < geometry().bufferSize; ++i)
-      _old[i] = (_old[i] & ~_lsb[i]) | (~fb[i] & _lsb[i]);
+    for (uint32_t i = 0; i < geometry().bufferSize; ++i) _old[i] = (_old[i] & ~_lsb[i]) | (~fb[i] & _lsb[i]);
   }
   _grayPending = false;
   if (isSticky()) {
@@ -320,7 +491,10 @@ bool Ssd2677Driver::ensureLsb() {
 
 void Ssd2677Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
   (void)bus;
-  if (_textAa.active()) { _textAa.stage(0, lsb, 0, geometry().height); return; }
+  if (_textAa.active()) {
+    _textAa.stage(0, lsb, 0, geometry().height);
+    return;
+  }
   if (!lsb) return;
   if (!_absoluteGray) ensureLsb();
   _grayMaskReady = false;
@@ -329,6 +503,11 @@ void Ssd2677Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
 
 void Ssd2677Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback,
                                    bool turnOff) {
+  if (_pendingRefresh) displayFinish(bus, fb);
+  if (_windowActive && !isSticky()) {
+    sendPartialWindow(bus, 0, geometry().width - 1, 200, 200 + geometry().height);
+    _windowActive = false;
+  }
   if (mode == GrayscaleMode::Overlay && _readerRefresh && _textAa.ready()) {
     // The page is presented by displayGray; only a clean needs its own refresh.
     if (fallback != RefreshMode::Fast || _needsInitialFull) display(bus, fb, nullptr, fallback, false);
@@ -357,7 +536,10 @@ void Ssd2677Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode
 }
 
 void Ssd2677Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
-  if (_textAa.active()) { _textAa.stage(1, msb, 0, geometry().height); return; }
+  if (_textAa.active()) {
+    _textAa.stage(1, msb, 0, geometry().height);
+    return;
+  }
   if (!msb || !_lsb) return;
   if (_absoluteGray) {
     if (isSticky()) {
@@ -396,12 +578,18 @@ void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
   (void)lut;
   (void)factoryMode;
   if (_textAa.active()) {
-    if (!_textAa.compose()) { _textAa.invalidate(); _needsInitialFull = true; return; }
+    if (!_textAa.compose()) {
+      _textAa.invalidate();
+      _needsInitialFull = true;
+      return;
+    }
     // Text codes: white plane in the high bit, gray / driven-white plane in the low bit.
     // Sticky: a latched OTP waveform is cleared by reset + init before a RAM
     // table runs, as for its overlay AA. The Picco powers on before the upload.
-    if (!isSticky()) powerOn(bus);
-    else if (_latchedWaveform != 0 && _latchedWaveform != LATCH_REINIT) initPanel(bus);
+    if (!isSticky())
+      powerOn(bus);
+    else if (_latchedWaveform != 0 && _latchedWaveform != LATCH_REINIT)
+      initPanel(bus);
     sendPacked(bus, _textAa.high(), _textAa.low());
     refreshWith(bus, lut_picco_se0400_text, true);  // stock reader pages power off
     if (isSticky()) _latchedWaveform = LATCH_REINIT;
@@ -461,7 +649,21 @@ void Ssd2677Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
   if (_textAa.active()) display(bus, bw ? bw : _textAa.base(), nullptr, RefreshMode::Fast, true);
 }
 
+void Ssd2677Driver::endPulseDrive(EpdBus& bus) {
+  if (_pendingRefresh) displayFinish(bus, nullptr);
+  if (_windowActive && !isSticky()) {
+    sendPartialWindow(bus, 0, geometry().width - 1, 200, 200 + geometry().height);
+    _windowActive = false;
+  }
+  if (!isSticky()) powerOffBetweenFrames(bus);
+}
+
 void Ssd2677Driver::deepSleep(EpdBus& bus) {
+  if (_pendingRefresh) displayFinish(bus, nullptr);
+  if (_windowActive && !isSticky()) {
+    sendPartialWindow(bus, 0, geometry().width - 1, 200, 200 + geometry().height);
+    _windowActive = false;
+  }
   _textAa.invalidate();
   powerOffBetweenFrames(bus);
   // Stock (FUN_4200b608): 0x07 with the 0xA5 check code.

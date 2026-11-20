@@ -344,13 +344,19 @@ void EpdBus::waitBusy(BusyPolarity p, const char* tag) {
       } while (digitalRead(_pins.busy) == LOW);
     }
   } else if (p == BusyPolarity::UcIdleHigh) {
-    // X4 Pro UC8179/UC8279 production behavior: allow one RTOS tick for the
-    // command to take effect, then wait only for the documented idle level.
-    // There is deliberately no fixed millisecond timeout on this controller
-    // path; issuing the next command while BUSY_N is still LOW can make the UC
-    // controller discard plane or LUT writes.
-    delay(1);
+    // X4 Pro UC8179/UC8279 production behavior: allow command propagation, then
+    // wait only for the documented idle level. Keep a 1 ms tick when a slice hook
+    // is active; otherwise poll at sub-millisecond cadence briefly before sleeping.
+    if (_busyWaitSliceHook != nullptr) {
+      delay(1);
+    } else {
+      delayMicroseconds(150);
+    }
     while (digitalRead(_pins.busy) == LOW) {
+      if (_busyWaitSliceHook == nullptr && (millis() - start) < 2) {
+        delayMicroseconds(200);
+        continue;
+      }
       busyIdle(longWait, LOW, 1);
       if (!longWait && millis() - start > BUSY_WAIT_HOOK_THRESHOLD_MS) {
         longWait = true;
@@ -475,15 +481,14 @@ void EpdBus::waitRefreshComplete(const char* tag) {
 }
 
 void EpdBus::sendPlaneFlipped(uint8_t ramCmd, const uint8_t* plane, uint16_t height, uint16_t widthBytes) {
-  cmd(ramCmd);  // own CS pulse
+  cmd(ramCmd);            // own CS pulse
   auto txn = beginTxn();  // single CS-low burst for the whole plane
   for (int y = static_cast<int>(height) - 1; y >= 0; y--) {
     txn.writeBytes(plane + static_cast<uint32_t>(y) * widthBytes, widthBytes);
   }
 }
 
-void EpdBus::sendPlaneFlippedInverted(uint8_t ramCmd, const uint8_t* plane, uint16_t height,
-                                      uint16_t widthBytes) {
+void EpdBus::sendPlaneFlippedInverted(uint8_t ramCmd, const uint8_t* plane, uint16_t height, uint16_t widthBytes) {
   // Streams ~plane[i] row-reversed without a host-side copy of the inverted
   // frame (the C3 boards have no RAM to spare for one). Same single CS-low
   // burst contract as sendPlaneFlipped().

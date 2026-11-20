@@ -74,6 +74,14 @@ class FreeInkDisplay {
   void setFastRefreshDiffWindow(bool on);
   // Override the display SPI clock for active gameplay (0 = restore driver default).
   void setDisplaySpiHz(uint32_t hz);
+  // Maximum SPI clock validated for game mode on the active controller.
+  uint32_t maxGameSpiHz() const;
+  // Game-mode pulse drive: per-pixel single-pulse refresh (false when unsupported).
+  bool supportsPulseDrive() const;
+  bool pulseScan(const uint8_t* target, const uint8_t* drive, uint16_t row0, uint16_t row1, uint16_t byte0,
+                 uint16_t byte1, uint8_t frames, bool wait);
+  void pulseFinish();
+  void endPulseDrive();
   // Last completed refresh's phases in microseconds: copy, newPlane, setup,
   // waveform, oldPlane, planeBytes, refreshes, skipped.
   bool lastRefreshTimings(uint32_t out[8]) const;
@@ -505,6 +513,7 @@ class FreeInkDisplay {
   bool _redRamSynced = false;
   bool _singleBufferFastDiff = false;
   bool _fastGrayscaleLut = false;
+  bool _pulsePending = false;
   bool _inverted = false;
   // Overlay grayscale passes are allowed in the current polarity.
   bool grayAllowed() const;

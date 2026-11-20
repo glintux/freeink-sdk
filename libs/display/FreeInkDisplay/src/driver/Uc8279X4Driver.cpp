@@ -1,6 +1,4 @@
 #include "Uc8279X4Driver.h"
-#include "../lut/X4ProTextAaLuts.h"
-#include "../lut/X4ProImageLuts.h"
 
 #include <Arduino.h>
 #include <BoardConfig.h>
@@ -8,6 +6,8 @@
 #include <string.h>
 
 #include "../lut/Uc8279X3Luts.h"
+#include "../lut/X4ProImageLuts.h"
+#include "../lut/X4ProTextAaLuts.h"
 
 // Orientation of the visible-row stream, switchable per build for field A/B.
 // Defaults (0/0) = the stock convention, HARDWARE-CONFIRMED upright on a field
@@ -251,6 +251,12 @@ uint32_t Uc8279X4Driver::spiHz() const {
   return BoardConfig::ACTIVE.displaySpiHz != 0 ? BoardConfig::ACTIVE.displaySpiHz : 16000000;
 }
 
+bool Uc8279X4Driver::supportsPulseDrive() const { return !FREEINK_UC8279X4_ROWREV && !FREEINK_UC8279X4_XMIRROR; }
+
+uint32_t Uc8279X4Driver::maxGameSpiHz() const {
+  return BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro ? 40000000u : spiHz();
+}
+
 PanelGeometry Uc8279X4Driver::geometry() const { return {_w, _h, _wb, _bufferSize}; }
 
 // Vendor runtime init: PSR, TRES (800x600), GSST (4x0), PFS, PLL, gate scan.
@@ -290,9 +296,11 @@ void Uc8279X4Driver::initController(EpdBus& bus) {
 }
 
 void Uc8279X4Driver::begin(EpdBus& bus) {
-  _textAa.allocate(BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic(), _wb,
-                   _h);
+  _textAa.allocate(BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic(), _wb, _h);
   _diffRefValid = false;
+  _pulsePending = false;
+  _pulseDirty = false;
+  _pulseFrames = 0;
   _directGrayOnPanel = false;
   _grayImagePass = false;
   _absoluteInput = false;
@@ -314,6 +322,7 @@ void Uc8279X4Driver::begin(EpdBus& bus) {
 }
 
 void Uc8279X4Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+  pulseFinish(bus);
   // CrossPoint's AA path draws its B/W base with an ordinary Fast paint. Right
   // after an AA page, route that base through stock's non-flashing prev->current
   // transition instead of a plain DU — this keeps the gray edge charge in check
@@ -399,6 +408,7 @@ void Uc8279X4Driver::powerOnIfNeeded(EpdBus& bus, const char* tag) {
 }
 
 bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+  pulseFinish(bus);
   _textAa.invalidate();
   const bool paintDestination = _directGrayOnPanel;
   _directGrayOnPanel = false;
@@ -528,8 +538,10 @@ void Uc8279X4Driver::startBwRefresh(EpdBus& bus, bool fast) {
     bus.data(_cfg.gateScan);  // 0xE1 <- 0x02
   }
 
-  const bool externalDu = fast && _duScalePct != 0;
-  if (externalDu) {
+  const bool externalDu = fast && (_duScalePct != 0 || _pulseFrames != 0);
+  if (_pulseFrames != 0) {
+    loadPulseLut(bus, _pulseFrames);
+  } else if (externalDu) {
     loadScaledDuLut(bus, _duScalePct);
   }
 
@@ -547,9 +559,163 @@ void Uc8279X4Driver::startBwRefresh(EpdBus& bus, bool fast) {
   // displayFinish() only rides out the completion edge.
   {
     const int8_t busyPin = bus.pins().busy;
-    const unsigned long t0 = millis();
-    while (digitalRead(busyPin) == HIGH && millis() - t0 < 50) delay(1);
+    const uint32_t t0 = micros();
+    while (digitalRead(busyPin) == HIGH && (micros() - t0) < 50000u) delayMicroseconds(50);
   }
+}
+
+void Uc8279X4Driver::loadPulseLut(EpdBus& bus, const uint8_t frames) {
+  constexpr size_t kTableLen = 42;
+  const uint8_t nBlack = static_cast<uint8_t>(frames < 1 ? 1 : (frames > 31 ? 31 : frames));
+  const uint8_t nWhite = static_cast<uint8_t>(nBlack * 2u > 63u ? 63u : nBlack * 2u);
+  for (size_t t = 0; t < 5; ++t) {
+    const uint8_t reg = kUc8279X3_BwDu[t][0];
+    uint8_t level = 0;
+    if (reg == 0x22 || reg == 0x23) {
+      uint16_t byLevel[4] = {};
+      for (size_t i = 0; i < kTableLen; ++i) {
+        const size_t pos = i % 7;
+        if (pos < 1 || pos > 4) continue;
+        const uint8_t b = kUc8279X3_BwDu[t][1 + i];
+        byLevel[b >> 6] += b & 0x3F;
+      }
+      for (uint8_t l = 1; l < 4; ++l) {
+        if (byLevel[l] > byLevel[level]) level = l;
+      }
+    }
+    const uint8_t active = (reg == 0x22) ? nWhite : ((reg == 0x23) ? nBlack : 0);
+    uint8_t table[kTableLen] = {};
+    table[0] = 0x01;
+    if (active > 0) {
+      table[1] = static_cast<uint8_t>((level << 6) | active);
+      if (active < nWhite) {
+        table[2] = static_cast<uint8_t>(nWhite - active);
+      }
+    } else if (reg == 0x21 && nBlack >= 5) {
+      // Gentle 1-frame white hold on settle scans matches stock DU WW maintenance.
+      table[1] = static_cast<uint8_t>((2u << 6) | 1u);
+      table[2] = static_cast<uint8_t>(nWhite - 1u);
+    } else {
+      table[1] = nWhite;
+    }
+    table[5] = 0x01;
+    table[6] = 0x01;
+    bus.cmd(reg);
+    bus.data(table, kTableLen);
+  }
+}
+
+bool Uc8279X4Driver::preparePulsePlanes(const uint8_t* target, const uint8_t* drive, const uint16_t row0,
+                                        const uint16_t row1, const uint16_t byte0, const uint16_t byte1) {
+  if (_pulseNew == nullptr) {
+    _pulseNew = static_cast<uint8_t*>(heap_caps_malloc(_bufferSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    _pulseOld = static_cast<uint8_t*>(heap_caps_malloc(_bufferSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (_pulseNew == nullptr || _pulseOld == nullptr) {
+      free(_pulseNew);
+      free(_pulseOld);
+      _pulseNew = _pulseOld = nullptr;
+      return false;
+    }
+  }
+  const uint16_t bytes = byte1 - byte0 + 1;
+  uint8_t* n = _pulseNew;
+  uint8_t* o = _pulseOld;
+  for (uint16_t r = row0; r <= row1; ++r) {
+    const uint32_t at = static_cast<uint32_t>(r) * _wb + byte0;
+    memcpy(n, target + at, bytes);
+    for (uint16_t i = 0; i < bytes; ++i) o[i] = static_cast<uint8_t>(n[i] ^ drive[at + i]);
+    n += bytes;
+    o += bytes;
+  }
+  return true;
+}
+
+void Uc8279X4Driver::sendPulsePlanes(EpdBus& bus, const uint16_t row0, const uint16_t row1, const uint16_t byte0,
+                                     const uint16_t byte1, const uint32_t size) {
+  _winRow0 = row0;
+  _winRow1 = row1;
+  _winByte0 = byte0;
+  _winByte1 = byte1;
+  _windowActive = true;
+  bus.cmd(CMD_PARTIAL_IN);
+  sendPartialWindow(bus);
+  // Stage PSRAM pulse planes through a stack DRAM buffer so SPI.writeBytes
+  // only reads aligned internal DRAM in small chunks.
+  uint8_t buf[256];
+  const uint8_t* planes[2] = {_pulseNew, _pulseOld};
+  const uint8_t cmds[2] = {CMD_DTM2, CMD_DTM1};
+  for (int p = 0; p < 2; ++p) {
+    bus.cmd(cmds[p]);
+    {
+      auto txn = bus.beginTxn();
+      for (uint32_t done = 0; done < size;) {
+        const uint32_t n = size - done < sizeof(buf) ? size - done : sizeof(buf);
+        memcpy(buf, planes[p] + done, n);
+        txn.writeBytes(buf, static_cast<uint16_t>(n));
+        done += n;
+      }
+    }
+  }
+  bus.cmd(CMD_PARTIAL_OUT);
+}
+
+bool Uc8279X4Driver::pulseScan(EpdBus& bus, const uint8_t* target, const uint8_t* drive, const uint16_t row0,
+                               const uint16_t row1, const uint16_t byte0, const uint16_t byte1, const uint8_t frames,
+                               const bool wait) {
+  if (!supportsPulseDrive()) return false;
+  if (target == nullptr || drive == nullptr || row0 > row1 || row1 >= _h || byte0 > byte1 || byte1 >= _wb) {
+    return false;
+  }
+  const uint32_t prepStart = micros();
+  if (!preparePulsePlanes(target, drive, row0, row1, byte0, byte1)) return false;
+  const uint32_t prepUs = micros() - prepStart;
+  const uint32_t size = static_cast<uint32_t>(row1 - row0 + 1) * (byte1 - byte0 + 1);
+  pulseFinish(bus);
+  if (_pendingRefresh) displayFinish(bus, target);
+  _phaseStartUs = micros();
+  _timings = {};
+  _timings.copyUs = prepUs;
+  sendPulsePlanes(bus, row0, row1, byte0, byte1, size);
+  const uint32_t sendUs = phaseUs();
+  _winRow0 = row0;
+  _winRow1 = row1;
+  _winByte0 = byte0;
+  _winByte1 = byte1;
+  _windowActive = true;
+  _timings.newPlaneUs = sendUs;
+  _timings.planeBytes = size;
+  _pulseFrames = frames;
+  startBwRefresh(bus, true);
+  _pulseFrames = 0;
+  _timings.setupUs = phaseUs();
+  _pulseDirty = true;
+  _diffRefValid = false;
+  _pulsePending = true;
+  if (wait) pulseFinish(bus);
+  return true;
+}
+
+void Uc8279X4Driver::pulseFinish(EpdBus& bus) {
+  if (!_pulsePending) return;
+  _pulsePending = false;
+  bus.waitRefreshComplete(" 8279x4_PULSE");
+  _timings.waveformUs = phaseUs();
+  bus.cmd(CMD_PARTIAL_OUT);
+  _windowActive = false;
+  _timings.refreshes = _lastTimings.refreshes + 1;
+  _timings.skipped = _lastTimings.skipped;
+  _lastTimings = _timings;
+}
+
+void Uc8279X4Driver::endPulseDrive(EpdBus& bus) {
+  pulseFinish(bus);
+  free(_pulseNew);
+  free(_pulseOld);
+  _pulseNew = _pulseOld = nullptr;
+  if (!_pulseDirty) return;
+  _pulseDirty = false;
+  _diffRefValid = false;
+  _needFullClear = true;
 }
 
 void Uc8279X4Driver::loadScaledDuLut(EpdBus& bus, const uint8_t percent) {
@@ -697,9 +863,9 @@ void Uc8279X4Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
 
     // Sync the OLD plane (0x10) with the just-displayed frame so the NEXT partial
     // diffs against it (same ghosting management as the UC8179 sibling).
-    const bool keepRef = _diffWindow && _grayBaseValid && _grayBase != nullptr;
-    streamPlane(bus, CMD_DTM1, keepRef ? _grayBase : fb);
-    _diffRefValid = keepRef;
+    const bool hasBase = _grayBaseValid && _grayBase != nullptr;
+    streamPlane(bus, CMD_DTM1, hasBase ? _grayBase : fb);
+    _diffRefValid = _diffWindow && hasBase;
   }
   _timings.oldPlaneUs = phaseUs();
   _timings.refreshes = _lastTimings.refreshes + 1;
@@ -728,6 +894,7 @@ void Uc8279X4Driver::requestResync(uint8_t settlePasses) {
 void Uc8279X4Driver::skipInitialResync() { _needFullClear = false; }
 
 void Uc8279X4Driver::deepSleep(EpdBus& bus) {
+  pulseFinish(bus);
   _textAa.invalidate();
   _diffRefValid = false;
   _directGrayOnPanel = false;
@@ -763,6 +930,7 @@ GrayscaleCapabilities Uc8279X4Driver::grayscaleCapabilities(GrayscaleMode mode) 
 
 void Uc8279X4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback,
                                     bool turnOff) {
+  pulseFinish(bus);
   _diffRefValid = false;
   if (mode == GrayscaleMode::Overlay && _readerRefresh && _textAa.ready()) {
     if (fallback != RefreshMode::Fast || _needFullClear) display(bus, fb, nullptr, fallback, false);
@@ -790,7 +958,10 @@ void Uc8279X4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMod
 
 void Uc8279X4Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
   _diffRefValid = false;
-  if (_textAa.active()) { _textAa.stage(0, lsb, 0, _h); return; }
+  if (_textAa.active()) {
+    _textAa.stage(0, lsb, 0, _h);
+    return;
+  }
   if (!lsb) return;
   if (_absoluteInput) {
     bus.waitBusy(" absolute plane");
@@ -820,7 +991,10 @@ void Uc8279X4Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
 
 void Uc8279X4Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
   _diffRefValid = false;
-  if (_textAa.active()) { _textAa.stage(1, msb, 0, _h); return; }
+  if (_textAa.active()) {
+    _textAa.stage(1, msb, 0, _h);
+    return;
+  }
   if (!msb) return;
   if (_absoluteInput) {
     bus.waitBusy(" absolute plane");
@@ -847,19 +1021,25 @@ void Uc8279X4Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
   }
 }
 
-void Uc8279X4Driver::writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, const uint8_t* rows,
-                                                   uint16_t yStart, uint16_t numRows) {
+void Uc8279X4Driver::writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, const uint8_t* rows, uint16_t yStart,
+                                              uint16_t numRows) {
   _textAa.stage(plane == GrayPlane::Msb, rows, yStart, numRows);
   if (!_textAa.active() && _textAa.planeComplete(plane == GrayPlane::Msb)) {
-    if (plane == GrayPlane::Lsb) copyGrayscaleLsb(bus, _textAa.low());
-    else copyGrayscaleMsb(bus, _textAa.high());
+    if (plane == GrayPlane::Lsb)
+      copyGrayscaleLsb(bus, _textAa.low());
+    else
+      copyGrayscaleMsb(bus, _textAa.high());
   }
 }
 
 void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
                                  bool factoryMode) {
   if (_textAa.active()) {
-    if (!_textAa.compose()) { _textAa.invalidate(); _needFullClear = true; return; }
+    if (!_textAa.compose()) {
+      _textAa.invalidate();
+      _needFullClear = true;
+      return;
+    }
     bus.waitBusy("8279 text ready");
     const uint8_t variant = BoardConfig::ACTIVE.displayControllerVariant;
     if (variant == 2 || variant == 3) {
@@ -898,7 +1078,11 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
     bus.data(_cfg.psr1);
     bus.cmd(CMD_DISPLAY_REFRESH);
     bus.waitRefreshComplete("UC8279 one-pass text AA");
-    if (bus.isBusy()) { _textAa.invalidate(); _needFullClear = true; return; }
+    if (bus.isBusy()) {
+      _textAa.invalidate();
+      _needFullClear = true;
+      return;
+    }
     _grayRefreshedOnce = true;
     _textAa.finish(15, -2, -2, -20);
     bus.cmd(CMD_PLL);

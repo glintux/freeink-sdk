@@ -150,6 +150,12 @@ class Ssd1677Driver : public PanelDriver {
     _diffWindow = on;
     _diffRefValid = false;
   }
+  void endPulseDrive(EpdBus& bus) override {
+    (void)bus;
+    _diffRefValid = false;
+    free(_diffBase);
+    _diffBase = nullptr;
+  }
   bool lastRefreshTimings(RefreshTimings& out) const override {
     out = _lastTimings;
     return true;
