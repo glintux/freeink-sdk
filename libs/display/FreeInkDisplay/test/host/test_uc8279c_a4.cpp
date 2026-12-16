@@ -62,20 +62,14 @@ int main(int argc, char** argv) {
   driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, true);
   assert(bus.oldAtRefresh == previous && "ordinary FAST diff lost its previous displayed frame");
   assert(bus.oldPlane == bus.newPlane);
-  // A changed run of gray dots is driven uniformly, without another pass.
+  // Standard UI fast refresh uses stock DU-factory-previous without mutating oldPlane.
   const auto beforeDots = bus.refreshes;
-  const auto priorDots = bus.newAtRefresh;
   bw[0] = bw[1] = 0xaa;
   bw[96] = 0xff;
   bw[97] = 0x55;
   driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, false);
   assert(bus.refreshes == beforeDots + 1 && bus.interval == 0xd7);
-  assert(bus.oldAtRefresh[551 * 96] == 0x55 && bus.oldPlane == bus.newPlane);
-  assert(bus.oldAtRefresh[551 * 96 + 1] == 0x55);
-  // Re-driving the neighboring white line made dark popup ghosts on an older A4.
-  assert(bus.oldAtRefresh[550 * 96] == priorDots[550 * 96]);
-  assert(bus.oldAtRefresh[550 * 96 + 1] == priorDots[550 * 96 + 1]);
-  assert(bus.oldAtRefresh[551 * 96 + 2] == bw[2]);
+  assert(bus.lut20s.back()[1] == 0x32 && bus.lut24[1] == 0x64);
   // The first book page after a non-book paint stays fast with a longer VCOM
   // record (and to-black drive); the next book page sends the stock table.
   driver.setReaderRefresh(true);
@@ -107,17 +101,16 @@ int main(int argc, char** argv) {
       driver.displayWindow(bus, bw.data(), nullptr, 16, 100, 8, 1, false);
       assert(bus.oldAtRefresh == previousFrame && bus.oldPlane == bus.newPlane);
       assert(bus.interval == 0xd7 && bus.lut24 == bus.lut21 && bus.lut24[1] == 0x24);
-      assert(bus.lut20s.back()[1] == (dark ? 37 : 36) && bus.lut22[1] == 0xa4);
+      assert(bus.lut20s.back()[1] == 0x32 && bus.lut22[1] == 0xa4);
       assert(bus.lut23[1] == 0x64 && bus.lut23[2] == (dark ? 0x81 : 0x00));
       assert(bus.oldAtRefresh != bus.newAtRefresh);
     }
     const auto commands = bus.commands.size();
     driver.displayWindow(bus, bw.data(), nullptr, 16, 100, 8, 1, false);
-    driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, false);
-    assert(bus.commands.size() == commands && "identical UI frames must not reach the panel");
+    assert(bus.commands.size() == commands && "identical windowed frames must not reach the panel");
     bw[42] ^= 0x08;
     driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, false);
-    assert(bus.lut24 == bus.lut21 && bus.lut24[1] == 0x24 && bus.oldAtRefresh != bus.newAtRefresh);
+    assert(bus.lut24[1] == (dark ? 0x48 : 0x64) && bus.oldAtRefresh != bus.newAtRefresh);
   }
   driver.setBackgroundHint(false);
 
@@ -472,7 +465,8 @@ int main(int argc, char** argv) {
   {
     // Idle is POWER_OFF only, not deep sleep: registers and both RAM planes
     // survive, and each subsequent paint is still a differential FAST refresh.
-    assert(bus.lut24.size() == 49 && bus.lut24 == bus.lut21 && "UI must hold unchanged pixels");
+    assert(bus.lut24.size() == 49 && bus.lut24[1] == 0x64 &&
+           "FAST must re-drive unchanged black pixels, matching stock");
     for (int turn = 0; turn < 3; ++turn) {
       const auto shown = bus.oldPlane, newPlane = bus.newPlane;
       const auto offs = bus.powerOffs, ons = bus.powerOns, sleeps = bus.deepSleeps;

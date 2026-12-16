@@ -149,9 +149,8 @@ void Uc8279cA4Driver::loadFastLut(EpdBus& bus, const bool longToBlack, const boo
       if (i == 4) record[1] = static_cast<uint8_t>((record[1] & 0xc0) | A4_UC8279C_FAST_DARK_HELD_BLACK_FRAMES);
       if (i == 3) record[2] = static_cast<uint8_t>(0x80 | A4_UC8279C_FAST_DARK_END_WHITE_FRAMES);
     }
-    // Match UI VCOM to the 36-frame drive, including the extra dark-mode phase.
-    if (holdBlack && i == 0) record[1] = 36 + (_darkBackground ? A4_UC8279C_FAST_DARK_END_WHITE_FRAMES : 0);
-    // Hold static UI pixels across menu changes and progress updates.
+    // A static progress header must not get another black pulse on every tick;
+    // keep stock's full 50-frame VCOM settling window to prevent ghosting.
     if (holdBlack && i == 4) memcpy(record, A4_UC8279C_FAST_LUT_21, sizeof(record));
     if (_duScalePct != 0) {
       for (uint8_t g = 0; g + 7 <= sizeof(record); g += 7) {
@@ -307,24 +306,7 @@ void Uc8279cA4Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* pre
   (void)prev;
   (void)turnOff;  // the panel stays powered after refresh(), as on stock
   _overlayPass = true;  // a B/W paint ends an announced absolute pass
-  // In a changed dither cell, retained dots look different from fresh ones.
-  // Drive all eight pixels to their targets. Leave unchanged bytes alone,
-  // including static headers, and keep progress windows strictly differential.
-  if (!_readerRefresh && mode == RefreshMode::Fast && !_firstRefreshPending && !_redriveAfterGray &&
-      !_gray3HistoryValid && !_grayControllerMode && !_basePending && _grayBase && _grayBase != fb) {
-    bool changed = false;
-    const size_t n = static_cast<size_t>(_widthBytes) * _height;
-    for (size_t i = 0; i < n; ++i) {
-      if (_grayBase[i] == fb[i] || (fb[i] != 0xaa && fb[i] != 0x55)) continue;
-      const size_t x = i % _widthBytes;
-      if ((x && fb[i - 1] == fb[i]) || (x + 1 < _widthBytes && fb[i + 1] == fb[i])) {
-        _grayBase[i] = static_cast<uint8_t>(~fb[i]);
-        changed = true;
-      }
-    }
-    if (changed) writeFrame(bus, CMD_DTM1, _grayBase);
-  }
-  displayBw(bus, fb, mode, !_readerRefresh);
+  displayBw(bus, fb, mode, false);
   // A B/W refresh never runs the idle hook; it must not outlive this call.
   clearIdleHook();
 }
