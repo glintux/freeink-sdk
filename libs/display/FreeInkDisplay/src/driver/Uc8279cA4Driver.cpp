@@ -67,6 +67,7 @@ void Uc8279cA4Driver::hardwareReset(EpdBus& bus) {
   delay(10);
   digitalWrite(rst, HIGH);
   delay(100);
+  _deepSleeping = false;
 }
 
 void Uc8279cA4Driver::initController(EpdBus& bus, const Session session) {
@@ -102,6 +103,11 @@ void Uc8279cA4Driver::initController(EpdBus& bus, const Session session) {
 }
 
 void Uc8279cA4Driver::ensurePowerOn(EpdBus& bus) {
+  if (_deepSleeping) {
+    hardwareReset(bus);
+    initController(bus, Session::Bw);
+    return;
+  }
   if (_screenOn) return;
   bus.cmd(CMD_POWER_ON);
   bus.waitActiveLow(" A4 power-on", POWER_GUARD_MS, POWER_TIMEOUT_MS);
@@ -332,10 +338,16 @@ void Uc8279cA4Driver::displayBw(EpdBus& bus, const uint8_t* fb, const RefreshMod
   _gray3HistoryValid = false;
   _gray3Session = false;
   _basePending = false;
-  // Restore B/W controller registers after a grayscale pass.
-  if (_grayControllerMode) {
+  // Restore B/W controller registers after a grayscale pass or idle deep sleep.
+  if (_grayControllerMode || _deepSleeping) {
+    const bool wasDeepSleeping = _deepSleeping;
     hardwareReset(bus);
     initController(bus, Session::Bw);
+    // Re-seed DTM1 with the frame currently on the glass so a FAST update after
+    // idle deep sleep remains cleanly differential with no extra flash.
+    if (wasDeepSleeping && _grayBase && !_firstRefreshPending && !_redriveAfterGray && !afterGray3) {
+      writeFrame(bus, CMD_DTM1, _grayBase);
+    }
   }
   ensurePowerOn(bus);
   // The first book page after a menu or other screen: its fast paint drives
@@ -704,7 +716,7 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
   // Stock V1.0.3's lockscreen sequence. Pre-clear ("GC-black-2x-half") in the
   // B/W session: black to DTM2, no DTM1 write, two refreshes with the halved
   // GC waveform.
-  if (_grayControllerMode) {
+  if (_grayControllerMode || _deepSleeping) {
     hardwareReset(bus);
     initController(bus, Session::Bw);
   }
@@ -754,13 +766,29 @@ void Uc8279cA4Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
 // whenever they are otherwise idle.
 void Uc8279cA4Driver::controllerIdle(EpdBus& bus) {
   constexpr unsigned long IDLE_POWER_OFF_MS = 500;
-  if (!_screenOn || _basePending || millis() - _lastRefreshMs < IDLE_POWER_OFF_MS) return;
-  bus.cmd(CMD_POWER_OFF);
-  bus.waitActiveLow(" A4 power-off", POWER_GUARD_MS, POWER_TIMEOUT_MS);
-  _screenOn = false;
+  constexpr unsigned long IDLE_DEEP_SLEEP_MS = 3000;
+  if (_basePending) return;
+  const unsigned long elapsed = millis() - _lastRefreshMs;
+  if (_screenOn && elapsed >= IDLE_POWER_OFF_MS) {
+    bus.cmd(CMD_POWER_OFF);
+    bus.waitActiveLow(" A4 power-off", POWER_GUARD_MS, POWER_TIMEOUT_MS);
+    _screenOn = false;
+  }
+  // Stage 2: after 3 s idle with the rails off, park the UC8279C in hardware
+  // deep sleep (0x07 0xA5) just like device sleep does. Leaving the controller
+  // merely powered off after long FAST-refresh sessions lets VCOM/border bias
+  // creep and bleed prior frames back into static screens; waking via reset +
+  // initController restores clean analog state and re-seeds DTM1 from _grayBase.
+  if (!_screenOn && !_deepSleeping && _lastRefreshMs != 0 && elapsed >= IDLE_DEEP_SLEEP_MS) {
+    const uint8_t check = 0xa5;
+    bus.cmdData(CMD_DEEP_SLEEP, &check, 1);
+    _deepSleeping = true;
+    _gray3Session = false;
+  }
 }
 
 void Uc8279cA4Driver::deepSleep(EpdBus& bus) {
+  if (_deepSleeping) return;
   if (_screenOn) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitActiveLow(" A4 power-off", POWER_GUARD_MS, POWER_TIMEOUT_MS);
@@ -768,6 +796,8 @@ void Uc8279cA4Driver::deepSleep(EpdBus& bus) {
   }
   const uint8_t check = 0xa5;
   bus.cmdData(CMD_DEEP_SLEEP, &check, 1);
+  _deepSleeping = true;
+  _gray3Session = false;
 }
 
 Uc8279cA4Driver& uc8279cA4Driver() {
