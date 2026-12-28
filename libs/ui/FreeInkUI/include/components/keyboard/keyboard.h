@@ -1,5 +1,7 @@
 #pragma once
 
+#include <type_traits>
+
 #include "../../FreeInkUICore.h"
 #include "../controls/button.h"
 #include "../keyboard/key-grid.h"
@@ -209,11 +211,12 @@ const KeyboardLayout& buildKeyboardLayout(KeyboardLayoutBuffer& buffer, Keyboard
 const char* keyboardOutputFor(const KeyboardLayout& layout, int16_t value);
 
 // The UTF-8 alternate a key id inserts on long-press. Explicit KeyboardKey::alt
-// wins; letter keys without one fall back to the opposite case (the
-// phone-keyboard hold-for-capital convention) — ASCII a-z/A-Z and Cyrillic
-// U+0410..U+044F plus Ё/ё. Returns nullptr when the key has no alternate. The
-// case-flip result lives in a static buffer — call from one task (the UI loop),
-// and consume before the next call.
+// wins; letter keys without one fall back to the opposite case of the letter
+// they type (the phone-keyboard hold-for-capital convention) — ASCII, Latin-1
+// (but not ß), Greek Α-Ω/α-ω (but not ς) and Cyrillic U+0400..U+045F. Returns
+// nullptr when the key has no alternate. The case-flip result lives in a
+// static buffer — call from one task (the UI loop), and consume before the
+// next call.
 const char* keyboardAltOutputFor(const KeyboardLayout& layout, int16_t value);
 
 enum class KeyboardActivationKind : uint8_t {
@@ -584,8 +587,18 @@ class KeyboardEntry {
   size_t len_ = 0;
 };
 
-template <size_t MaxInteractions>
-void keyboard(Frame<MaxInteractions>& frame, Rect rect, const KeyboardProps& props) {
+// Whether `label` is one character: one UTF-8 sequence. A key labelled with its character never has the label cut to an
+// ellipsis (keyboard()).
+inline bool keyboardSingleCharacter(const char* label) {
+  if (!label || !*label) return false;
+  size_t i = 1;
+  while (label[i] && (static_cast<uint8_t>(label[i]) & 0xC0) == 0x80) ++i;
+  return label[i] == '\0';
+}
+
+template <size_t MaxInteractions, bool BlackFlash = false>
+void keyboard(Frame<MaxInteractions>& frame, Rect rect, const KeyboardProps& props,
+              std::integral_constant<bool, BlackFlash> = {}) {
   if (!props.layout || !props.layout->rows || props.layout->rowCount == 0) return;
   StyleSet styles = props.keyStyles.unset() ? defaultKeyStyles() : props.keyStyles;
   if (props.keyRadius > 0) setStyleRadius(styles, props.keyRadius);
@@ -629,6 +642,30 @@ void keyboard(Frame<MaxInteractions>& frame, Rect rect, const KeyboardProps& pro
     return props.keyAction;
   };
 
+  // A character drawn as a key's label or its alternate is drawn whole: a letter wider than `area` in `style` (an Arabic
+  // isolated form on a twelve-key row) takes the alternates' smaller face, and one still wider is drawn past the
+  // area's edges, centred on it (or kept to the edge a right-aligned hint keeps), rather than cut to an ellipsis.
+  const auto drawCharacter = [&](Rect area, const char* character, TextStyle style) {
+    style.maxLines = 1;
+    int16_t width = frame.target().measureText(style.font, character, style).width;
+    if (width > area.width && props.altText.font != style.font) {
+      TextStyle narrow = style;
+      narrow.font = props.altText.font;
+      const int16_t narrowWidth = frame.target().measureText(narrow.font, character, narrow).width;
+      if (narrowWidth < width) {
+        style = narrow;
+        width = narrowWidth;
+      }
+    }
+    if (width > area.width) {
+      const int16_t extra = static_cast<int16_t>(width - area.width);
+      if (style.align == TextAlign::Center) area.x = static_cast<int16_t>(area.x - extra / 2);
+      if (style.align == TextAlign::Right) area.x = static_cast<int16_t>(area.x - extra);
+      area.width = width;
+    }
+    frame.target().text(area, character, style);
+  };
+
   int16_t rowHitOverflow = 0;  // set per row: bottomHitOverflow on the last row
   auto drawKey = [&](Rect keyRect, const KeyboardKey& key, int16_t selectedIndex) {
     State state = StateNormal;
@@ -642,6 +679,14 @@ void keyboard(Frame<MaxInteractions>& frame, Rect rect, const KeyboardProps& pro
     // A button centers its label, which makes a digit collide visually with
     // its upper-corner alternate. Draw this label below the hint instead.
     bp.label = hasAltHint ? nullptr : label;
+    // A character too wide for the key is drawn below, whole, rather than by the button, which would cut it.
+    const bool characterKey = key.kind == KeyKind::Normal && keyboardSingleCharacter(label);
+    bool wideCharacter = false;
+    if (characterKey && !hasAltHint) {
+      const int16_t contentWidth = static_cast<int16_t>(keyRect.width - bp.padding.left - bp.padding.right);
+      wideCharacter = frame.target().measureText(keyText.font, label, keyText).width > contentWidth;
+      if (wideCharacter) bp.label = nullptr;
+    }
     if (key.kind == KeyKind::Space) bp.label = props.spaceLabel;
     if (key.kind == KeyKind::Ok && props.okLabel) bp.label = props.okLabel;
     if (key.kind == KeyKind::Shift && props.shiftLabel) bp.label = props.shiftLabel;
@@ -667,22 +712,6 @@ void keyboard(Frame<MaxInteractions>& frame, Rect rect, const KeyboardProps& pro
       return frame.target().measureText(bp.text.font, text, bp.text).width <= labelRoom;
     };
     if (bp.label && bp.label != label && !fits(bp.label)) bp.label = hasAltHint ? nullptr : label;
-    // A key's own label is always drawn whole. One wider than the room inside
-    // the padding takes the key's full width ("W" is 23.2px in the X4 Pro's
-    // body face, and an eleven-key row at a 10px gap leaves 23 inside the
-    // padding), and one wider than the key itself steps down to the hint's
-    // face. The renderer would otherwise cut it to an ellipsis, and a letter
-    // key would show no letter.
-    if (bp.label && bp.label == label && !fits(bp.label)) {
-      int16_t wide = frame.target().measureText(bp.text.font, bp.label, bp.text).width;
-      if (wide > keyRect.width) {
-        bp.text.font = props.altText.font;
-        wide = frame.target().measureText(bp.text.font, bp.label, bp.text).width;
-      }
-      const int16_t spare = static_cast<int16_t>(keyRect.width > wide ? keyRect.width - wide : 0);
-      bp.padding.left = static_cast<int16_t>(spare / 2);
-      bp.padding.right = static_cast<int16_t>(spare - spare / 2);
-    }
     bp.styles = styles;
     bp.minTouchSize = props.minTouchSize;
     bp.hitPadding.bottom = rowHitOverflow;
@@ -699,21 +728,82 @@ void keyboard(Frame<MaxInteractions>& frame, Rect rect, const KeyboardProps& pro
       trim = static_cast<int16_t>(trim > 8 ? trim - 8 : 0);
       altHintTopInset = static_cast<int16_t>(trim / 2);
     }
-    button(frame, keyRect, bp);
-
     // Delete, Shift, and the script switch use universal glyphs. Symbol-page
     // Shift keys keep their explicit "#+=" / "123" labels, and a letter-page
     // Shift key draws the arrow unless a label it can hold was supplied.
+    // Hoisted above the flash block so a BlackFill flash can draw the same glyph inverted.
     const bool iconShift = key.kind == KeyKind::Shift && !bp.label;
+    const BitmapRef kindIcon = key.kind == KeyKind::Delete
+                                   ? lucideDeleteIcon28()
+                                   : (key.kind == KeyKind::Lang ? lucideGlobeIcon24() : lucideArrowBigUpIcon24());
+    // BlackFill flash: the key draws at rest with a solid black square inset
+    // past the border and the corner anti-aliasing on top, and its content
+    // (label or icon) drawn white over the square. The focused style must not
+    // paint under it — a flash cycle that touches gray pixels cannot be
+    // converged by the fast black/white refresh paths some panels run
+    // between full passes.
+    const bool blackFlash = BlackFlash && frame.isFlashing(action, key.value);
+    const char* flashLabel = nullptr;
+    BitmapRef flashIcon{};
+    if (blackFlash) {
+      flashLabel = bp.label && bp.label[0] ? bp.label : (hasAltHint || wideCharacter ? label : nullptr);
+      if (key.kind == KeyKind::Delete || key.kind == KeyKind::Lang || iconShift) flashIcon = kindIcon;
+      bp.label = nullptr;
+      bp.icon = {};
+      bp.iconAsset = {};
+      bp.styles.focused = styles.normal;
+    }
+    button(frame, keyRect, bp);
+    if (blackFlash) {
+      const int16_t inset = static_cast<int16_t>(props.keyRadius) + 1;
+      if (keyRect.width > 2 * inset && keyRect.height > 2 * inset) {
+        frame.target().fill(Rect{static_cast<int16_t>(keyRect.x + inset), static_cast<int16_t>(keyRect.y + inset),
+                             static_cast<int16_t>(keyRect.width - 2 * inset),
+                             static_cast<int16_t>(keyRect.height - 2 * inset)},
+                            Paint::solid(Color::Black));
+        if (flashIcon) {
+          const int16_t maxSize =
+              static_cast<int16_t>((keyRect.height < keyRect.width ? keyRect.height : keyRect.width) - 2 * inset);
+          const int16_t nativeSize = static_cast<int16_t>(flashIcon.width < flashIcon.height ? flashIcon.width : flashIcon.height);
+          const int16_t iconSize = nativeSize < maxSize ? nativeSize : maxSize;
+          frame.target().bitmap(centeredRect(keyRect, Size{iconSize, iconSize}), flashIcon, BitmapMode::Contain,
+                                Paint::solid(Color::White));
+        } else if (flashLabel) {
+          TextStyle flashText = bp.text;
+          flashText.align = TextAlign::Center;
+          flashText.maxLines = 1;
+          flashText.color = Color::White;
+          if (wideCharacter) {
+            drawCharacter(keyRect.inset(bp.padding), flashLabel, flashText);
+            return;
+          }
+          const int16_t lh = frame.target().lineHeight(flashText.font);
+          const Size ts = frame.target().measureText(flashText.font, flashLabel, flashText);
+          const int16_t availW = static_cast<int16_t>(keyRect.width - 2 * inset);
+          const int16_t availH = static_cast<int16_t>(keyRect.height - 2 * inset);
+          if (ts.width > 0 && availW >= ts.width && availH >= lh) {
+            frame.target().text(Rect{static_cast<int16_t>(keyRect.x + (keyRect.width - ts.width) / 2),
+                                     static_cast<int16_t>(keyRect.y + (keyRect.height - lh) / 2), ts.width, lh},
+                                flashLabel, flashText);
+          }
+        }
+      }
+      return;
+    }
+
+    if (wideCharacter) {
+      const State resolvedState = frame.stateFor(action, key.value, state);
+      TextStyle labelStyle = textStyleWithForeground(keyText, styles.resolve(resolvedState).foreground);
+      labelStyle.align = TextAlign::Center;
+      drawCharacter(keyRect.inset(bp.padding), label, labelStyle);
+      return;
+    }
     if (key.kind == KeyKind::Delete || key.kind == KeyKind::Lang || iconShift) {
       const Paint ink = styles.resolve(frame.stateFor(action, key.value, state)).foreground;
       const int16_t maxSize = keyRect.height < keyRect.width ? keyRect.height : keyRect.width;
-      const BitmapRef icon = key.kind == KeyKind::Delete
-                                 ? lucideDeleteIcon28()
-                                 : (key.kind == KeyKind::Lang ? lucideGlobeIcon24() : lucideArrowBigUpIcon24());
-      const int16_t nativeSize = static_cast<int16_t>(icon.width < icon.height ? icon.width : icon.height);
+      const int16_t nativeSize = static_cast<int16_t>(kindIcon.width < kindIcon.height ? kindIcon.width : kindIcon.height);
       const int16_t iconSize = nativeSize < maxSize ? nativeSize : maxSize;
-      frame.target().bitmap(centeredRect(keyRect, Size{iconSize, iconSize}), icon, BitmapMode::Contain, ink);
+      frame.target().bitmap(centeredRect(keyRect, Size{iconSize, iconSize}), kindIcon, BitmapMode::Contain, ink);
       return;
     }
 
@@ -757,9 +847,19 @@ void keyboard(Frame<MaxInteractions>& frame, Rect rect, const KeyboardProps& pro
         TextStyle labelStyle = textStyleWithForeground(keyText, styles.resolve(resolvedState).foreground);
         labelStyle.align = TextAlign::Center;
         labelStyle.maxLines = 1;
-        frame.target().text(Rect{labelX, static_cast<int16_t>(labelTop), labelWidth, labelLh}, label, labelStyle);
+        const Rect labelRect{labelX, static_cast<int16_t>(labelTop), labelWidth, labelLh};
+        if (characterKey) {
+          drawCharacter(labelRect, label, labelStyle);
+        } else {
+          frame.target().text(labelRect, label, labelStyle);
+        }
       }
-      frame.target().text(Rect{static_cast<int16_t>(keyRect.x + 2), hintTop, hintWidth, altLh}, key.alt, altStyle);
+      const Rect hintRect{static_cast<int16_t>(keyRect.x + 2), hintTop, hintWidth, altLh};
+      if (keyboardSingleCharacter(key.alt)) {
+        drawCharacter(hintRect, key.alt, altStyle);
+      } else {
+        frame.target().text(hintRect, key.alt, altStyle);
+      }
       return;
     }
 

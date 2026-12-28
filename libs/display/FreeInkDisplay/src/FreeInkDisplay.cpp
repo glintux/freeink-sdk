@@ -63,6 +63,9 @@
 #if FREEINK_DRIVER_IT8951
 #include "driver/It8951Driver.h"
 #endif
+#if FREEINK_DRIVER_EPDIY
+#include "driver/EpdiyDriver.h"
+#endif
 #if FREEINK_DRIVER_PAPER_MONO
 #include "driver/PaperMonoDriver.h"
 #endif
@@ -249,6 +252,8 @@ void FreeInkDisplay::selectDriver() {
       _driver = &lgfxEpdDriver();
 #elif FREEINK_DRIVER_IT8951
       _driver = &it8951Driver();
+#elif FREEINK_DRIVER_EPDIY
+      _driver = &epdiyDriver();
 #endif
       break;
   }
@@ -443,7 +448,7 @@ FreeInkDisplay::RefreshMode FreeInkDisplay::resolveReleasedMode(RefreshMode mode
   // both planes and cannot ghost off a stale baseline. X3 keeps its baseline in the
   // controller (DTM1) and M5 uses a different model, so a host-side release never
   // degrades their fast path — no downgrade there.
-  if (mode == FAST_REFRESH && _panelSel == PanelSel::X4 && !frameBufferActive && !_singleBufferFastDiff) {
+  if (mode == FAST_REFRESH && fastRefreshNeedsHostFrame() && !frameBufferActive && !_singleBufferFastDiff) {
     return HALF_REFRESH;
   }
   return mode;
@@ -680,7 +685,21 @@ bool FreeInkDisplay::supportsAsyncRefresh() const {
   return !_inverted && !_inversionDirty && _driver != nullptr && _driver->supportsAsyncDisplay();
 }
 
-bool FreeInkDisplay::grayAllowed() const { return !_inverted || (_driver && _driver->grayscaleWhileInverted()); }
+#if !defined(EINK_DISPLAY_SINGLE_BUFFER_MODE) || FREEINK_FB_PSRAM
+bool FreeInkDisplay::supportsAsyncShadowRefresh() const {
+#ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  // X3's shadow contract cannot be honored (displayFinish re-reads the frame),
+  // so it takes the blocking path there.
+  return _panelSel != PanelSel::X3 && supportsAsyncRefresh();
+#else
+  return frameBufferActive && supportsAsyncRefresh();
+#endif
+}
+#endif
+
+bool FreeInkDisplay::grayAllowed() const {
+  return !_inverted || (_driver && _driver->grayscaleWhileInverted());
+}
 
 GrayscaleCapabilities FreeInkDisplay::grayscaleCapabilities(GrayscaleMode mode) const {
   if (!_driver || (_inverted && (mode != GrayscaleMode::Overlay || !grayAllowed()))) return {};
@@ -700,6 +719,8 @@ bool FreeInkDisplay::refreshBusy() {
   DisplayPmLock pmLock;
   return _refreshPending && _bus.isBusy();
 }
+
+bool FreeInkDisplay::isRefreshBusy() const { return _driver != nullptr && _bus.isBusy(); }
 
 void FreeInkDisplay::displayBuffer(RefreshMode mode, bool turnOffScreen) {
   cancelGrayscalePass();
@@ -776,7 +797,7 @@ void FreeInkDisplay::displayAsyncImpl(RefreshMode mode, bool turnOffScreen, bool
   // a panel whose displayFinish() re-reads the frame (X3 DTM1 sync) cannot
   // honor that; take the blocking path there. Use the noShadow entry (with its
   // frame-intact contract) or triggerDisplay() for X3 overlap.
-  if (_panelSel == PanelSel::X3) {
+  if (asyncRefreshHoldsFrameBuffer()) {
     displayBuffer(mode, turnOffScreen);
     return;
   }
@@ -841,7 +862,7 @@ void FreeInkDisplay::triggerDisplay(RefreshMode mode, bool turnOffScreen) {
 }
 
 void FreeInkDisplay::triggerDisplayAsync(RefreshMode mode, bool turnOffScreen) {
-  if (_panelSel == PanelSel::X3) {
+  if (asyncRefreshHoldsFrameBuffer()) {
     // X3's triggerDisplay() already returns while the waveform runs;
     // completeDisplay() remains its finish and finishDisplayAsync() a no-op.
     triggerDisplay(mode, turnOffScreen);
@@ -1017,6 +1038,59 @@ void FreeInkDisplay::copyGrayscaleBuffers(const uint8_t* lsbBuffer, const uint8_
   _driver->copyGrayscaleMsb(_bus, msbBuffer);
 }
 
+bool FreeInkDisplay::supportsGray16Image() const { return _driver != nullptr && _driver->supportsGray16Image(); }
+
+bool FreeInkDisplay::displayGray16Image(const uint8_t* levels, bool turnOffScreen, bool fast) {
+  if (!levels || !supportsGray16Image()) return false;
+  cancelGrayscalePass();
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  // The glass no longer shows a B/W frame, so no stored baseline matches it.
+  _shadowValid = false;
+  _redRamSynced = false;
+  // As with a B/W frame, the first refresh after a polarity change drives every pixel.
+  if (_inversionDirty) fast = false;
+  _inversionDirty = false;
+  return _driver->displayGray16Image(_bus, levels, turnOffScreen, fast, _inverted);
+}
+
+bool FreeInkDisplay::displayGray16ImageAsync(const uint8_t* levels, bool turnOffScreen, bool fast) {
+  if (!levels || !supportsGray16Image()) return false;
+  // The blocking path also maps inverted levels into the panel buffer.
+  if (!_driver->supportsAsyncDisplay() || _inverted) return displayGray16Image(levels, turnOffScreen, fast);
+  cancelGrayscalePass();
+  _grayPassFailed = false;
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  // The glass no longer shows a B/W frame, so no stored baseline matches it.
+  _shadowValid = false;
+  _redRamSynced = false;
+  // As with a B/W frame, the first refresh after a polarity change drives every pixel.
+  if (_inversionDirty) fast = false;
+  _inversionDirty = false;
+  // The driver consumes the image into its own frame state before returning
+  // (see displayGray16ImageStart), so the caller may rebuild it immediately.
+  bool consumed = false;
+  const bool deferred = _driver->displayGray16ImageStart(_bus, levels, turnOffScreen, fast, &consumed);
+  if (deferred) _refreshPending = true;
+  // True whenever the image is on the glass or headed there: deferred, drawn
+  // inline (no worker), or nothing to draw because the glass already shows it.
+  // False only when an inline draw failed, so the caller falls back to its
+  // B/W frame rather than keeping a stale screen.
+  return consumed;
+}
+
+bool FreeInkDisplay::setGray16Levels(const uint8_t (*paths)[3]) {
+  if (!_driver || !_driver->supportsGray16Image()) return false;
+  cancelGrayscalePass();
+  syncPendingAsync();  // never rebuild a table under a running refresh
+  return _driver->setGray16Levels(_bus, paths);
+}
+
+bool FreeInkDisplay::getGray16Levels(uint8_t (*paths)[3]) const {
+  return paths && _driver && _driver->supportsGray16Image() && _driver->getGray16Levels(paths);
+}
+
 void FreeInkDisplay::cancelGrayscalePass() {
   if (_grayscaleMode == GrayscaleMode::Overlay) return;
   if (_driver) _driver->requestResync(1);
@@ -1175,6 +1249,11 @@ void FreeInkDisplay::cleanupGrayscaleBuffers(const uint8_t* bwBuffer) {
   // Restore frameBuffer so subsequent BW draws paint onto a valid BW baseline
   // rather than the stale LSB/MSB grayscale plane data that was there before.
   if (frameBuffer && bwBuffer && frameBuffer != bwBuffer) memcpy(frameBuffer, bwBuffer, bufferSize);
+#ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  // displayGrayscaleBase() shows the page without a swap, so the previous frame is still the page before it. Left
+  // there, the next FAST would diff against a page the glass no longer shows.
+  if (frameBufferActive && bwBuffer && frameBufferActive != bwBuffer) memcpy(frameBufferActive, bwBuffer, bufferSize);
+#endif
 }
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
 void FreeInkDisplay::cleanupGrayscaleWithPreviousBuffer() {
@@ -1225,6 +1304,18 @@ void FreeInkDisplay::requestResync(uint8_t settlePasses) {
   if (_driver) _driver->requestResync(settlePasses);
 }
 
+#if FREEINK_DEVICE_EEGO_A4
+void FreeInkDisplay::enableDirectGray() {
+  auto& panel = uc8279cA4Driver();
+  if (_driver == &panel) panel.enableDirectGray();
+}
+
+uint8_t* FreeInkDisplay::nextGrayPage(size_t planeBytes) {
+  auto& panel = uc8279cA4Driver();
+  return _driver == &panel && !_inverted ? panel.nextGrayPage(planeBytes) : nullptr;
+}
+#endif
+
 void FreeInkDisplay::setReaderRefresh(const bool reading) {
   if (_driver) _driver->setReaderRefresh(reading);
 }
@@ -1233,12 +1324,35 @@ void FreeInkDisplay::setOverlayFullTone(const bool fullTone) {
   if (_driver) _driver->setOverlayFullTone(fullTone);
 }
 
+void FreeInkDisplay::setTextDarkness(const uint8_t level) {
+  if (_driver) _driver->setTextDarkness(level <= 2 ? level : 0);
+}
+
 void FreeInkDisplay::setRefreshIdleHook(void (*hook)(void* ctx), void* ctx) {
   if (_driver) _driver->setRefreshIdleHook(hook, ctx);
 }
 
 void FreeInkDisplay::skipInitialResync() {
   if (_driver) _driver->skipInitialResync();
+}
+
+bool FreeInkDisplay::restoreVisibleFrame() {
+  if (!_driver || !frameBuffer) return false;
+  cancelGrayscalePass();
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  const bool invert = _inverted;
+  if (invert) invertBytes(frameBuffer, bufferSize);
+  const bool restored = _driver->restoreVisibleFrame(_bus, frameBuffer);
+  if (invert) invertBytes(frameBuffer, bufferSize);
+  if (!restored) return false;
+  _inversionDirty = false;
+  _shadowValid = false;
+  return true;
+}
+
+void FreeInkDisplay::setGlassFrame(const uint8_t* bwBuffer) {
+  if (_driver && bwBuffer) _driver->setGlassFrame(_bus, bwBuffer, _inverted);
 }
 
 void FreeInkDisplay::beginDisplayWork() {
@@ -1262,11 +1376,22 @@ void FreeInkDisplay::runMaintenance() {
 
 bool FreeInkDisplay::hasPendingMaintenance() const { return _driver && _driver->hasPendingMaintenance(); }
 
+bool FreeInkDisplay::needsControllerIdle() const {
+  return _driver && !_refreshPending && _driver->needsControllerIdle();
+}
+
 void FreeInkDisplay::controllerIdle() {
   if (!_driver) return;
   DisplayPmLock pmLock;
   syncPendingAsync();
   _driver->controllerIdle(_bus);
+}
+
+void FreeInkDisplay::preparePowerOn() {
+  if (!_driver) return;
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  _driver->preparePowerOn(_bus);
 }
 
 void FreeInkDisplay::requestCompleteWaveformNextRefresh() {

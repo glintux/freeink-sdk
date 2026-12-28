@@ -10,6 +10,8 @@ Device build flags and dependencies are in [platformio.sample.ini](../platformio
 | [ESP-IDF](esp-idf.md) | Building the display and FreeInkUI as an ESP-IDF component, without arduino-esp32 |
 | [FreeInkUI](freeink-ui.md) | UI runtime, components, themes, input adapters, and adoption |
 | [FreeInkBook](freeink-book.md) | EPUB parsing, layout, fonts, rendering, and caches |
+| [Compact outline fonts](../libs/font/FreeInkType/README.md) | Compiling a TTF or OTF into firmware and drawing it at any size |
+| [Noto outline fonts](../libs/font/FreeInkNoto/README.md) | Ready-compiled Noto Sans and Serif for many scripts |
 | [Grayscale capabilities](grayscale-capabilities.md) | Overlay and absolute encodings, uploads, and recovery |
 | [Measuring gray levels](measuring-gray-levels.md) | Gray chart and photo measurement of a panel's four image gray levels |
 | [Deferred refresh migration](deferred-refresh-migration.md) | Split refresh interface and consumer migration |
@@ -32,6 +34,7 @@ for the full device list.
 - [LilyGo T5 S3](lilygo-t5s3-support.md)
 - [M5Stack PaperS3](m5stack-papers3-support.md)
 - [Metalio E-Ink 4](metalio-eink4-support.md)
+- [Metalio E-Ink4-Plus](metalio-eink4-plus-support.md)
 - [OnePage ESP32-C61](onepage-c61-support.md)
 - [Waveshare ESP32-S3-ePaper-3.97](waveshare-epaper-397-support.md)
 

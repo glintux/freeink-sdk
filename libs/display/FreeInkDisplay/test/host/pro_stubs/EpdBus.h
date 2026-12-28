@@ -1,6 +1,7 @@
 #pragma once
 #include <cassert>
 #include <cstdint>
+#include <functional>
 #include <vector>
 namespace freeink {
 enum class BusyPolarity { ActiveHigh, ActiveLow, X3TwoPhase, UcIdleHigh, ActiveLowReady };
@@ -45,6 +46,9 @@ class EpdBus {
   std::vector<Write> writes;
   bool transaction = false;
   unsigned waits = 0;
+  std::function<void()> onReset;
+  std::function<void()> onRefreshWait;
+  std::function<bool()> readBusy;
   std::vector<size_t> busyWaitWriteCounts;
   void clear() {
     assert(!transaction);
@@ -79,7 +83,12 @@ class EpdBus {
     cmd(c);
     data(p, n);
   }
-  void reset(uint16_t = 0) {}
+  // reset() calls, each with its extra settle in ms.
+  std::vector<uint16_t> resetSettles;
+  void reset(uint16_t extraSettleMs = 0) {
+    resetSettles.push_back(extraSettleMs);
+    if (onReset) onReset();
+  }
   void waitBusy(const char* = nullptr) {
     assert(!transaction);
     ++waits;
@@ -88,8 +97,9 @@ class EpdBus {
   void waitRefreshComplete(const char* = nullptr) {
     assert(!transaction);
     ++waits;
+    if (onRefreshWait) onRefreshWait();
   }
-  bool isBusy() const { return false; }
+  bool isBusy() const { return readBusy && readBusy(); }
   EpdPins pins() const { return {}; }
   void setBusyWaitHooks(void (*)(), void (*)()) {}
   void setBusyWaitSliceHook(bool (*)(int8_t, uint8_t)) {}
