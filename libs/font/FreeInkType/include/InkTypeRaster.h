@@ -257,8 +257,10 @@ struct TileScale {
 // Gray steps. Even splits coverage at 25, 50 and 75 percent. Mono is black from 38 percent.
 enum class Shades : uint8_t { Usual, Even, Mono };
 
+#if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC push_options
 #pragma GCC optimize("O2")
+#endif
 template<bool tiled, bool axis=false> struct ScanRaster {
   uint16_t* hits;
   uint8_t* count;
@@ -274,10 +276,8 @@ template<bool tiled, bool axis=false> struct ScanRaster {
   Shades shades = Shades::Usual;
 
   bool line(Point a, Point b) {
-    if constexpr (axis) {
-      static_assert(!tiled);
-      if (a.y == b.y) return true;
-    }
+    static_assert(!axis || !tiled);
+    if (a.y == b.y) return true;
     int sign = a.y > b.y;
     if (sign) { Point t = a; a = b; b = t; }
     // Untiled contours stay inside the glyph, so sample indices are nonnegative.
@@ -298,21 +298,37 @@ template<bool tiled, bool axis=false> struct ScanRaster {
       if (a.x <= left && b.x <= left) { a.x = left; dx = 0; }
       if (a.x >= right && b.x >= right) { a.x = right; dx = 0; }
     }
+    auto insert = [&](int i, uint16_t hit) {
+      auto& n = count[i];
+      if (n == stride) { overflow=true; return false; }
+      uint16_t* row = hits+i*stride;
+      int j = n++;
+      while (j && row[j-1] > hit) { row[j] = row[j-1]; --j; }
+      row[j] = hit;
+      return true;
+    };
+    if constexpr (!tiled) {
+      if (!dx) {
+        const uint16_t hit = a.x*2+sign;
+        for (int i = first; i < stop; ++i) {
+          if (!insert(i, hit)) return false;
+        }
+        return true;
+      }
+    }
     using Product = std::conditional_t<tiled, int64_t, int>;
     Product numerator = Product((band*SAMPLES+first)*STEP+STEP/2-a.y)*dx;
     // Untiled edges divide once or twice and then step from line to line, with the same result as
     // dividing on every line. The sign of dx is kept apart because division rounds towards zero.
     int moved = 0, rest = 0, stepWhole = 0, stepRest = 0;
     if constexpr (!tiled) {
-      if (dx) {
-        const int n = dx < 0 ? -numerator : numerator;
-        moved = n / dy;
-        rest = n - moved * dy;
-        if (stop - first > 1) {
-          const int s = STEP * (dx < 0 ? -dx : dx);
-          stepWhole = s / dy;
-          stepRest = s - stepWhole * dy;
-        }
+      const int n = dx < 0 ? -numerator : numerator;
+      moved = n / dy;
+      rest = n - moved * dy;
+      if (stop - first > 1) {
+        const int s = STEP * (dx < 0 ? -dx : dx);
+        stepWhole = s / dy;
+        stepRest = s - stepWhole * dy;
       }
     }
     for (int i=first;i<stop;++i, numerator+=Product(STEP)*dx) {
@@ -336,13 +352,7 @@ template<bool tiled, bool axis=false> struct ScanRaster {
         if (x < 0) x = 0;
         if (x > width * UNIT) x = width * UNIT;
       }
-      auto& n = count[i];
-      if (n == stride) { overflow=true; return false; }
-      uint16_t* row = hits+i*stride;
-      uint16_t hit = x*2+sign;
-      int j = n++;
-      while (j && row[j-1] > hit) { row[j] = row[j-1]; --j; }
-      row[j] = hit;
+      if (!insert(i, x*2+sign)) return false;
     }
     return true;
   }
@@ -482,26 +492,29 @@ template<bool tiled, bool axis=false> struct ScanRaster {
         }
         if (winding) return false;
       }
-      if constexpr (differences) {
-        // Unsigned wrap cancels during the prefix sum. Coverage is at most UNIT*SAMPLES.
-        for (int x=1; x<width; ++x) ink[x] += ink[x-1];
-      }
+      uint16_t coverage = 0;
       int offset;
       if constexpr (tiled) offset=(band+row-firstRow)*pitch+firstCol;
       else offset=(band+row)*width;
       int col=0;
       auto shade=[&](int x) {
+        unsigned value = ink[x];
+        if constexpr (differences) {
+          // Visit columns in order. Unsigned wrap cancels as the deltas accumulate.
+          coverage += value;
+          value = coverage;
+        }
         if (shades != Shades::Usual) {
           constexpr unsigned quarter = UNIT*SAMPLES/4;
-          if (shades == Shades::Mono) return ink[x] >= quarter*3/2 ? 3u : 0u;
-          return ink[x] >= 3*quarter ? 3u : unsigned(ink[x]) / quarter;
+          if (shades == Shades::Mono) return value >= quarter*3/2 ? 3u : 0u;
+          return value >= 3*quarter ? 3u : value / quarter;
         }
         if(optical){
           constexpr unsigned unit=UNIT*SAMPLES/512;
-          return unsigned(ink[x]>=100*unit)+unsigned(ink[x]>=272*unit)+unsigned(ink[x]>=432*unit);
+          return unsigned(value>=100*unit)+unsigned(value>=272*unit)+unsigned(value>=432*unit);
         }
-        unsigned level=(ink[x]*3+UNIT*SAMPLES/2)/(UNIT*SAMPLES);
-        return tiny && !level && ink[x]>=UNIT*SAMPLES/16 ? 1u : level;
+        unsigned level=(value*3+UNIT*SAMPLES/2)/(UNIT*SAMPLES);
+        return tiny && !level && value>=UNIT*SAMPLES/16 ? 1u : level;
       };
       while (col<width && (offset&3)) {
         output[offset/4] |= shade(col++) << (6-2*(offset%4));
@@ -517,7 +530,9 @@ template<bool tiled, bool axis=false> struct ScanRaster {
   }
 };
 
+#if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC pop_options
+#endif
 
 template<int Rows, bool small=false, bool differences=false, bool phrases=false, bool axis=false> int render(BandWorkspace<Rows>* memory, const uint8_t* refs, int count, const uint8_t* data, size_t length,
                       int em, int ppem, int left, int top, int width, int height, uint8_t* out, size_t capacity,bool packed=false, unsigned hint=0, bool bars=false) {

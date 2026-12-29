@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""Writes include/noto/SymbolData.h: signs of Japanese print and three rare kanji, from Noto Sans JP.
+"""Write SymbolData.h and source/FreeInkCantonese.ttf from the same variable fonts as make_han_source.py.
 
-    uv run --with fonttools tools/make_symbols.py NotoSansJP.ttf
+    uv run --with fonttools tools/make_symbols.py FOLDER
+    uv run --with fonttools tools/build_data.py text
 
-Needs the variable Noto Sans JP. Adding a character renumbers the ones after it: update the tables of
-the callers.
+FOLDER holds NotoSansJP.ttf, NotoSansTC.ttf and NotoSansSC.ttf.
 """
 import sys
 from pathlib import Path
 
+from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont
-from fontTools.varLib.instancer import instantiateVariableFont
 
+import make_han_source as han
 import small_bank
 
 OUTPUT = Path(__file__).resolve().parents[1] / "include/noto/SymbolData.h"
@@ -22,8 +23,12 @@ PUNCTUATION = "\u2014\u2015\u2025\u2026"
 # extensions, which Japanese text files and books use, and a few more.
 SIGNS = ("￣≦≧♂♀℃￥☆★○●◎◇◆■△▲▽▼⌒∽♯♭♪◯①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅰⅱⅲⅳⅴⅵⅶⅷⅸⅹ"
          "㍉㌔㌢㍍㌘㌧㌃㌶㍑㍗㌍㌦㌣㌫㍊㌻㎜㎝㎞㎎㎏㏄㎡㏍℡㊤㊥㊦㊧㊨㈱㈲㈹㍾㍽㍼㍻㋿∟⊿♡♥♫♬㊙㊗")
-KANJI = "塡頰\U00020B9F"  # In the Joyo list, but not in Han.h
-CHARACTERS = sorted(map(ord, PUNCTUATION + SIGNS + KANJI))
+KANJI = "塡頰\U00020B9F"  # Preserve the existing Joyo glyph numbers.
+# Keep the existing symbol numbers. The Han bank covers U+4E00..9FEF. The rest go here.
+ORIGINAL = sorted(map(ord, PUNCTUATION + SIGNS + KANJI))
+CANTONESE = sorted(map(ord, "㗎𠵱𨋢㖞𠺘㨃𥄫"))
+EXTRA = sorted([*map(ord, "“”"), *CANTONESE, *range(0x2474, 0x2488), *range(0x3220, 0x322A)])
+CHARACTERS = ORIGINAL + EXTRA
 assert len(set(CHARACTERS)) == len(CHARACTERS)
 
 
@@ -36,16 +41,59 @@ def bar(left, bottom, right, top):
     return pen.glyph()
 
 
+def symbol_font(codes, slots, letters):
+    font = FontBuilder(1000)
+    names = [f"u{c:X}" for c in codes]
+    font.setupGlyphOrder([".notdef", *names])
+    font.setupCharacterMap(dict(zip(slots, names)))
+    font.setupGlyf({".notdef": TTGlyphPen(None).glyph(), **dict(zip(names, letters))})
+    font.setupHorizontalMetrics({n: (1000, getattr(g, "xMin", 0)) for n, g in font.font["glyf"].glyphs.items()})
+    font.setupHorizontalHeader(ascent=880, descent=-120)
+    font.setupNameTable({"familyName": "FreeInk Symbols", "styleName": "Regular"})
+    font.setupOS2()
+    font.setupPost()
+    return font
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
-    font = instantiateVariableFont(TTFont(sys.argv[1]), {"wght": 400})
-    names = font.getBestCmap()
+    folder = Path(sys.argv[1])
+    fonts = {name: sha for name, sha in han.FONTS}
+
+    def outlines(region, codes):
+        name = f"NotoSans{region}.ttf"
+        return han.outlines((folder / name, fonts[name], set(codes)))
+
+    drawings = outlines("JP", ORIGINAL)
+    drawings.update(outlines("TC", EXTRA))
+    drawings.update(outlines("SC", set(EXTRA) - drawings.keys()))
+    letters = [han.glyph(drawings[c]) for c in CHARACTERS]
     # From edge to edge, so that two in a row join.
     for dash in (0x2014, 0x2015):
-        font["glyf"][names[dash]] = bar(0, 355, 1000, 405)
-        font["hmtx"][names[dash]] = 1000, 0
-    small_bank.write(OUTPUT, "symbols", "Noto Sans JP", "make_symbols.py", font, CHARACTERS)
+        letters[CHARACTERS.index(dash)] = bar(0, 355, 1000, 405)
+
+    # The compiler sorts the temporary font by codepoint. Give it the desired glyph order.
+    slots = range(0xE000, 0xE000 + len(CHARACTERS))
+    font = symbol_font(CHARACTERS, slots, letters)
+    small_bank.write(OUTPUT, "symbols", "Noto Sans JP, TC and SC", "make_symbols.py", font.font, CHARACTERS, slots)
+
+    # The catalog fonts omit these seven ideographs outside the basic Han block.
+    hk = symbol_font(CANTONESE, CANTONESE, [han.glyph(drawings[c]) for c in CANTONESE])
+    with TTFont(han.SOURCE / "FreeInkHan.ttf", lazy=True) as source:
+        hk.setupNameTable({
+            "familyName": "FreeInk Cantonese",
+            "styleName": "Regular",
+            "fullName": "FreeInk Cantonese Regular",
+            "psName": "FreeInkCantonese-Regular",
+            "copyright": source["name"].getDebugName(0),
+            "licenseDescription": source["name"].getDebugName(13),
+        })
+        hk.font.recalcTimestamp = False
+        hk.font["head"].created = source["head"].created
+        hk.font["head"].modified = source["head"].modified
+    hk.save(han.SOURCE / "FreeInkCantonese.ttf")
 
 
-main()
+if __name__ == "__main__":
+    main()
