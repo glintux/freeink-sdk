@@ -329,9 +329,14 @@ bool InputManager::prepareForDeepSleep() {
       // for the response, then pull RST/INT/GPIO12 down. deepSleep() floats the
       // digital pad config, so the pulldowns are set in the RTC domain.
       static const uint8_t sleepCmd[] = {0x05, 0x00, 0x01, 0x08};
-      Wire.beginTransmission(t.i2cAddress);
-      Wire.write(sleepCmd, sizeof(sleepCmd));
-      ok = Wire.endTransmission() == 0;
+      bool okTx = false;
+      {
+        const freeink::I2cBusLock busLock;
+        Wire.beginTransmission(t.i2cAddress);
+        Wire.write(sleepCmd, sizeof(sleepCmd));
+        okTx = Wire.endTransmission() == 0;
+      }
+      ok = okTx;
       uint8_t buf[16];
       if (ok && piccoWaitInt(t.irq, 500)) piccoReadReport(t.i2cAddress, buf, sizeof(buf));
     }
@@ -1738,7 +1743,7 @@ void InputManager::beginTouch() {
 
 uint8_t InputManager::serviceTouch() {
 #if FREEINK_CAP_TOUCH
-  if (!touchDataEnabled) {
+  if (!touchDataEnabled || __atomic_load_n(&touchPollPaused, __ATOMIC_ACQUIRE)) {
     return 0;
   }
 #if FREEINK_TOUCH_CST816S && (FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_METALIO_EINK4_PLUS)
@@ -2416,6 +2421,7 @@ bool InputManager::gslUploadFirmware() {
     if (e.reg == 0xF0) {
       const uint8_t page = static_cast<uint8_t>(e.value & 0xFF);  // page select: one byte
       if (!gslWrite(0xF0, &page, 1)) return false;
+      if (freeink::i2cBusHasWaiters()) delay(1);
       ++i;
       continue;
     }
@@ -2430,6 +2436,7 @@ bool InputManager::gslUploadFirmware() {
       ++i;
     }
     if (!gslWrite(firstReg, payload, bytes)) return false;
+    if (freeink::i2cBusHasWaiters()) delay(1);
   }
   return true;
 #else
@@ -2753,6 +2760,7 @@ constexpr int PICCO_GHOST_EDGE_PX = 32;
 
 // One PIP report into buf (at most cap bytes); returns its length, 0 if none.
 uint16_t piccoReadReport(uint8_t addr, uint8_t* buf, uint16_t cap) {
+  const freeink::I2cBusLock busLock;
   if (Wire.requestFrom(addr, static_cast<uint8_t>(2), static_cast<uint8_t>(true)) != 2) return 0;
   const uint8_t low = Wire.read();
   const uint16_t len = low | (static_cast<uint16_t>(Wire.read()) << 8);

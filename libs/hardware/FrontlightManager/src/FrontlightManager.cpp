@@ -269,6 +269,7 @@ bool FrontlightManager::begin() {
     if (BoardConfig::ACTIVE.board == BoardConfig::Board::Picco &&
         i2c.controller == BoardConfig::I2cFrontlightController::PiccoDualLed) {
       if (i2c.sda < 0 || i2c.scl < 0 || i2c.address == 0) return false;
+      const freeink::I2cBusLock busLock;
       Wire.begin(i2c.sda, i2c.scl, i2c.i2cHz);
       Wire.setTimeOut(256);
       // Shared I2C bus (with touch); no dedicated enable GPIO. Probe the operating
@@ -619,6 +620,7 @@ constexpr uint8_t PICCO_FL_LUT[10][10][4] = {
 }  // namespace
 
 bool FrontlightManager::piccoWrite(const uint8_t reg, const uint8_t value) {
+  const freeink::I2cBusLock busLock;
   const auto& cfg = BoardConfig::ACTIVE.i2cFrontlight;
   Wire.beginTransmission(cfg.address);
   Wire.write(reg);
@@ -627,6 +629,7 @@ bool FrontlightManager::piccoWrite(const uint8_t reg, const uint8_t value) {
 }
 
 bool FrontlightManager::piccoUpdate(const uint8_t reg, const uint8_t mask, const uint8_t value) {
+  const freeink::I2cBusLock busLock;
   const auto& cfg = BoardConfig::ACTIVE.i2cFrontlight;
   Wire.beginTransmission(cfg.address);
   Wire.write(reg);

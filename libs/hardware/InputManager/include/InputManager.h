@@ -209,6 +209,9 @@ class InputManager {
   // Self-clears; async tap, single-swipe, multi-touch-swipe, and rotation
   // queues are gated by the same latch.
   void suppressTouchContact();
+  // Temporarily pause I2C touch polling (e.g. during async Picco TMA525C
+  // boot calibration) while keeping hardware button polling active.
+  void setTouchPollPaused(bool paused) { __atomic_store_n(&touchPollPaused, paused, __ATOMIC_RELEASE); }
   // True if a screen-touch press/release or standalone capacitive home-key
   // event happened this frame. Coarse touch-input signal (the touch analogue
   // of wasAnyPressed/Released) for resetting idle/sleep timers and restoring
@@ -541,6 +544,7 @@ class InputManager {
 #endif
 
   bool touchDataEnabled = false;         // I2C up, controller present
+  bool touchPollPaused = false;          // Temporarily pause I2C touch polling
   bool touchWakeIrqUsable = false;       // INT held in a level mode (touchWakeIrqPin)
 #if FREEINK_TOUCH_TMA525C
   uint8_t piccoMaxContacts = 1;  // GET_SYSINFO-confirmed panel capability
